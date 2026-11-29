@@ -2,11 +2,40 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from "astro:env/server";
 import { type Filters, PAGE_SIZE, postgrestFilter, wordPattern } from "./search.ts";
 import { extractSize } from "./format.ts";
 
-// Only place that knows the table. To migrate to productos_integrales, change TABLE and toProduct.
-const TABLE = "productos_demo";
+// Only place that knows the table.
+const TABLE = "productos_integrales";
 const TIMEOUT_MS = 8000;
 
 export const UPCOMING_STORES = ["Tottus", "Jumbo"] as const;
+
+const STORE_DOMAINS: Array<[string, string]> = [
+  ["jumbo.cl", "Jumbo"],
+  ["tottus.cl", "Tottus"],
+  ["lider.cl", "Lider"],
+];
+
+function resolveStore(store: string | null | undefined, sourceUrl: string | null): string {
+  const clean = store?.trim();
+  if (clean) return clean;
+  if (sourceUrl) {
+    try {
+      const host = new URL(sourceUrl).hostname.toLowerCase();
+      const match = STORE_DOMAINS.find(([domain]) => host === domain || host.endsWith(`.${domain}`));
+      if (match) return match[1];
+    } catch {
+      // Ignore malformed source URLs and fall back below.
+    }
+  }
+  return "Lider";
+}
+
+function resolveImages(imagenes: string[] | null | undefined, legacyUrl: string | null | undefined): string[] {
+  if (Array.isArray(imagenes)) {
+    const valid = imagenes.filter((u): u is string => typeof u === "string" && u.trim().length > 0);
+    if (valid.length > 0) return valid;
+  }
+  return legacyUrl ? [legacyUrl] : [];
+}
 
 export type Product = {
   id: number;
@@ -40,11 +69,14 @@ type PriceHistoryRow = {
 type Row = {
   id: number;
   nombre: string;
-  precio: number;
-  supermercado: string | null;
-  imagen_url: string | null;
+  precio: number | string;
+  supermercado?: string | null;
+  imagenes?: string[] | null;
+  imagen_url?: string | null;
   marca: string | null;
+  formato?: string | null;
   url_origen: string | null;
+  scraped_at?: string | null;
   created_at: string;
 };
 
@@ -55,16 +87,19 @@ function toProduct(r: Row): Product {
     id: r.id,
     name: r.nombre,
     brand: r.marca?.replaceAll("_", " ").trim() || "Sin marca",
-    price: r.precio,
-    store: r.supermercado || "Lider",
-    images: r.imagen_url ? [r.imagen_url] : [],
+    price: Math.round(Number(r.precio)),
+    store: resolveStore(r.supermercado, r.url_origen),
+    images: resolveImages(r.imagenes, r.imagen_url),
     sourceUrl: r.url_origen ?? "",
-    size: extractSize(r.nombre),
-    updatedAt: r.created_at,
+    size: r.formato?.trim() || extractSize(r.nombre),
+    updatedAt: r.scraped_at || r.created_at,
   };
 }
 
 async function query(params: URLSearchParams, range?: [number, number]) {
+  if (!params.has("sin_gluten")) {
+    params.set("sin_gluten", "is.true");
+  }
   const headers: Record<string, string> = {
     apikey: SUPABASE_ANON_KEY,
     Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
