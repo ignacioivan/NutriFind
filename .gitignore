@@ -12,3 +12,12 @@
 .playwright-mcp/
 docs/design/
 
+
+.env
+.env.*
+!.env.example
+venv/
+__pycache__/
+*.pyc
+debug_*.html
+debug_*.json
