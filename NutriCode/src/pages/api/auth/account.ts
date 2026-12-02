@@ -49,7 +49,7 @@ function isLocalDevRequest(url: URL): boolean {
 
 export const GET: APIRoute = async ({ locals, url }) => {
   if (!isLocalDevRequest(url)) {
-    return jsonNoStore({ ok: true, currentUser: locals.user ?? null, rpcReady: false, users: [] });
+    return jsonNoStore({ error: "No encontrado." }, 404);
   }
   const rpcRes = await callSupabaseRpc("dev_list_registered_users", {}, locals.accessToken);
   return jsonNoStore({
@@ -80,7 +80,7 @@ export const DELETE: APIRoute = async ({ request, url, cookies, locals }) => {
 
 export const POST: APIRoute = async ({ request, url, cookies, locals }) => {
   if (!isLocalDevRequest(url)) {
-    return jsonNoStore({ error: "Endpoint disponible únicamente en entorno local de desarrollo." }, 403);
+    return jsonNoStore({ error: "No encontrado." }, 404);
   }
   if (!verifySameOrigin(request, url.origin)) {
     return jsonNoStore({ error: "Origen de solicitud no permitido." }, 403);
