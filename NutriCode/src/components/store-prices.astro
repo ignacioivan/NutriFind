@@ -1,39 +1,178 @@
 ---
-import { UPCOMING_STORES, type Product } from "../lib/products.ts";
+import { STORE_SHORT, type StoreComparison, type StoreName } from "../lib/product-matching.ts";
 import { formatCLP } from "../lib/format.ts";
 
 interface Props {
-  product: Product;
+  comparison: StoreComparison;
 }
-const { product } = Astro.props;
+
+const { comparison } = Astro.props;
+
+const STORE_BADGE_CLASS: Record<StoreName, string> = {
+  Lider: "bg-[#dbeafe] text-[#1e3a8a]",
+  Jumbo: "bg-[#dcfce7] text-[#14532d]",
+  Tottus: "bg-[#ffedd5] text-[#7c2d12]",
+};
+
+function joinStoreNames(names: StoreName[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} y ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")} y ${names[names.length - 1]}`;
+}
+
+const showBestBanner = comparison.availableCount >= 2;
+const bestNames = joinStoreNames(comparison.bestOffers.map((o) => o.store));
+const priciestOffer = comparison.offers[comparison.offers.length - 1];
+const secondOffer = comparison.offers.find((o) => o.price > comparison.minPrice);
 ---
 
 <section class="border-2 border-ink bg-white" aria-labelledby="prices-title">
-  <h2 id="prices-title" class="border-b-8 border-ink px-3 py-2 font-display text-lg font-black uppercase">Precios por tienda</h2>
-  <ul>
-    <li class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-3 border-b border-ink p-3 sm:grid-cols-[1fr_auto_auto]">
-      <span class="label-mono font-semibold">{product.store}</span>
-      <span class="text-2xl font-black tabular-nums">{formatCLP(product.price)}</span>
-      {
-        product.sourceUrl && (
-          <a
-            href={product.sourceUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            class="label-mono col-span-2 inline-flex min-h-11 items-center justify-center bg-ink px-4 font-semibold text-paper hover:bg-ink/85 sm:col-span-1"
+  <div class="flex items-center justify-between gap-3 border-b-8 border-ink px-3.5 py-2.5">
+    <h2 id="prices-title" class="font-display text-lg font-black uppercase tracking-tight">
+      Precios por tienda
+    </h2>
+    <span class="border-[1.5px] border-ink bg-paper px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-ink">
+      {comparison.availableCount} de {comparison.totalStores} tiendas
+    </span>
+  </div>
+
+  {
+    showBestBanner && (
+      <div
+        class:list={[
+          "flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b-2 border-ink border-l-[5px] p-3.5",
+          comparison.isTie ? "border-l-gold bg-[#f8efd9]" : "border-l-best-price bg-[#edf7f0]",
+        ]}
+      >
+        <div class="min-w-0 flex-1 basis-56">
+          <span
+            class:list={[
+              "inline-flex items-center gap-1.5 border-[1.5px] border-ink px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider",
+              comparison.isTie ? "bg-gold text-ink" : "bg-best-price text-white",
+            ]}
           >
-            Ir a {product.store} ↗<span class="sr-only"> (se abre en una pestaña nueva)</span>
-          </a>
-        )
-      }
-    </li>
+            ★ {comparison.isTie ? `Mejor precio en ${comparison.bestOffers.length} tiendas` : "Mejor precio encontrado"}
+          </span>
+
+          <p class="mt-2 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+            <span class="text-base font-extrabold tracking-tight text-ink">
+              {comparison.isTie ? `Empate en ${bestNames}` : `Más barato en ${bestNames}`}
+            </span>
+            <span class="text-2xl font-black tabular-nums leading-none text-ink">
+              {formatCLP(comparison.minPrice)}
+            </span>
+          </p>
+
+          <p
+            class:list={[
+              "mt-1 font-mono text-xs font-semibold",
+              comparison.isTie ? "text-ink" : "text-best-price",
+            ]}
+          >
+            {comparison.maxSavings > 0 && priciestOffer ? (
+              <>
+                Ahorras {formatCLP(comparison.maxSavings)} (-{comparison.savingsPct}%) frente a {priciestOffer.store}
+                {comparison.availableCount === 3 && secondOffer && secondOffer.store !== priciestOffer.store
+                  ? ` (${formatCLP(secondOffer.price - comparison.minPrice)} menos que ${secondOffer.store})`
+                  : ""}
+              </>
+            ) : (
+              <>Mismo mejor precio en {comparison.bestOffers.length} webs · Elige dónde comprar</>
+            )}
+          </p>
+        </div>
+
+        <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          {comparison.bestOffers.map((offer) => (
+            <a
+              href={offer.sourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="label-mono inline-flex min-h-11 flex-1 items-center justify-center gap-2 border-2 border-ink bg-ink px-3.5 font-bold text-paper transition-[background-color,transform,box-shadow] duration-150 hover:-translate-y-0.5 hover:bg-ink/90 hover:shadow-[3px_3px_0_#d19d38] motion-reduce:transform-none sm:flex-initial"
+            >
+              <span
+                aria-hidden="true"
+                class="inline-flex size-[18px] shrink-0 items-center justify-center border border-paper/70 font-mono text-[10px] font-bold leading-none"
+              >
+                {STORE_SHORT[offer.store]}
+              </span>
+              <span>Ir a {offer.store} ↗</span>
+              <span class="sr-only"> (se abre en una pestaña nueva)</span>
+            </a>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  <ul>
     {
-      UPCOMING_STORES.map((store) => (
-        <li class="label-mono flex items-center justify-between border-b border-ink p-3 text-muted last:border-b-0">
-          <span>{store}</span>
-          <span>Pronto</span>
-        </li>
-      ))
+      comparison.slots.map((slot) =>
+        slot.available ? (
+          <li class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-3 border-b border-ink bg-white p-3.5 last:border-b-0 sm:grid-cols-[1fr_auto_auto]">
+            <div class="flex min-w-0 items-center gap-2.5">
+              <span
+                aria-hidden="true"
+                class:list={[
+                  "inline-flex size-6 shrink-0 items-center justify-center border-[1.5px] border-ink font-mono text-xs font-bold leading-none",
+                  STORE_BADGE_CLASS[slot.store],
+                ]}
+              >
+                {STORE_SHORT[slot.store]}
+              </span>
+              <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <span class="label-mono font-bold text-ink">{slot.store}</span>
+                {comparison.availableCount >= 2 ? (
+                  slot.offer.isBestPrice ? (
+                    <span class="border border-ink bg-gold px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+                      {comparison.isTie ? "Mejor precio" : "Más barato"}
+                    </span>
+                  ) : (
+                    <span class="border border-ink/25 bg-paper px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-muted">
+                      +{formatCLP(slot.offer.diffFromBest)}
+                    </span>
+                  )
+                ) : (
+                  <span class="border border-ink/25 bg-paper px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-muted">
+                    En catálogo
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <span class="text-2xl font-black tabular-nums">{formatCLP(slot.offer.price)}</span>
+
+            {slot.offer.sourceUrl && (
+              <a
+                href={slot.offer.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                class:list={[
+                  "label-mono col-span-2 inline-flex min-h-11 items-center justify-center border-2 border-ink px-4 font-bold transition-colors duration-150 sm:col-span-1",
+                  slot.offer.isBestPrice || comparison.availableCount === 1
+                    ? "bg-ink text-paper hover:bg-ink/85"
+                    : "bg-white text-ink hover:bg-ink hover:text-paper",
+                ]}
+              >
+                Ir a {slot.store} ↗<span class="sr-only"> (se abre en una pestaña nueva)</span>
+              </a>
+            )}
+          </li>
+        ) : (
+          <li class="flex items-center justify-between gap-4 border-b border-ink bg-[#fcfaf5] p-3.5 text-muted last:border-b-0">
+            <div class="flex items-center gap-2.5">
+              <span
+                aria-hidden="true"
+                class="inline-flex size-6 shrink-0 items-center justify-center border border-ink/30 bg-paper font-mono text-xs font-bold leading-none text-muted"
+              >
+                {STORE_SHORT[slot.store]}
+              </span>
+              <span class="label-mono font-semibold">{slot.store}</span>
+            </div>
+            <span class="label-mono">No disponible</span>
+          </li>
+        ),
+      )
     }
   </ul>
 </section>
