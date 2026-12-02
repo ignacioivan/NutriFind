@@ -1,5 +1,11 @@
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "astro:env/server";
-import { type Filters, PAGE_SIZE, postgrestFilter, wordPattern } from "./search.ts";
+import {
+  type Filters,
+  normalizeBrandSlug,
+  PAGE_SIZE,
+  postgrestFilter,
+  wordPattern,
+} from "./search.ts";
 import { extractSize } from "./format.ts";
 import {
   ACTIVE_STORES,
@@ -160,10 +166,93 @@ async function query(params: URLSearchParams, range?: [number, number]) {
   return { items: rows.map(toProduct), total: Number.isFinite(total) ? total : rows.length };
 }
 
-export async function searchProducts(f: Filters): Promise<{ items: Product[]; total: number }> {
-  const params = new URLSearchParams({ select: "*", order: "precio.asc,id.asc" });
+export type BrandOption = {
+  slug: string;
+  label: string;
+  count: number;
+  rawValues: string[];
+};
+
+function formatBrandLabel(variants: Map<string, number>): string {
+  const entries = Array.from(variants.entries()).sort((a, b) => b[1] - a[1]);
+  const mixed = entries.find(([v]) => {
+    const clean = v.replaceAll("_", " ").trim();
+    return clean !== clean.toUpperCase() && clean !== clean.toLowerCase();
+  });
+  if (mixed) return mixed[0].replaceAll("_", " ").trim();
+
+  const fallback = entries[0]?.[0].replaceAll("_", " ").trim() ?? "";
+  if (fallback && fallback === fallback.toUpperCase()) {
+    return fallback.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase());
+  }
+  return fallback;
+}
+
+function quotePostgrestValue(value: string): string {
+  return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+}
+
+export async function getAvailableBrands(): Promise<BrandOption[]> {
+  const params = new URLSearchParams({
+    select: "marca",
+    sin_gluten: "is.true",
+    limit: "1000",
+  });
+  let res: Response;
+  try {
+    res = await fetch(`${SUPABASE_URL}/rest/v1/${TABLE}?${params}`, {
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (e) {
+    throw new DataError(`No connection to Supabase: ${(e as Error).message}`);
+  }
+  if (!res.ok) {
+    throw new DataError(`Supabase responded ${res.status}`);
+  }
+  const rows = (await res.json()) as Array<{ marca: string | null }>;
+  const grouped = new Map<string, { count: number; variants: Map<string, number> }>();
+
+  for (const row of rows) {
+    const raw = row.marca?.trim();
+    if (!raw) continue;
+    const slug = normalizeBrandSlug(raw);
+    if (!slug) continue;
+    const entry = grouped.get(slug) ?? { count: 0, variants: new Map<string, number>() };
+    entry.count += 1;
+    entry.variants.set(raw, (entry.variants.get(raw) ?? 0) + 1);
+    grouped.set(slug, entry);
+  }
+
+  return Array.from(grouped.entries())
+    .map(([slug, entry]) => ({
+      slug,
+      label: formatBrandLabel(entry.variants),
+      count: entry.count,
+      rawValues: Array.from(entry.variants.keys()),
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label, "es"));
+}
+
+export async function searchProducts(
+  f: Filters,
+  preloadedBrands?: BrandOption[],
+): Promise<{ items: Product[]; total: number }> {
+  const order = f.sort === "precio_desc" ? "precio.desc,id.asc" : "precio.asc,id.asc";
+  const params = new URLSearchParams({ select: "*", order });
   const filter = postgrestFilter(f.q);
   if (filter) params.set("and", filter);
+  if (f.brand) {
+    const brands = preloadedBrands ?? (await getAvailableBrands());
+    const matched = brands.find((b) => b.slug === f.brand);
+    if (!matched || matched.rawValues.length === 0) {
+      return { items: [], total: 0 };
+    }
+    params.set("marca", `in.(${matched.rawValues.map(quotePostgrestValue).join(",")})`);
+  }
   if (f.minPrice !== undefined) params.append("precio", `gte.${f.minPrice}`);
   if (f.maxPrice !== undefined) params.append("precio", `lte.${f.maxPrice}`);
   const from = (f.page - 1) * PAGE_SIZE;

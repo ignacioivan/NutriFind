@@ -1,22 +1,39 @@
 ---
 import { CATEGORIES } from "../lib/categories.ts";
+import { isCatalogQuery } from "../lib/search.ts";
 
 interface Props {
   q: string;
-  hasPriceFilter?: boolean;
+  hasFilters?: boolean;
+  clearFiltersHref?: string;
 }
-const { q, hasPriceFilter = false } = Astro.props;
+const { q, hasFilters = false, clearFiltersHref = "/buscar" } = Astro.props;
+const isCatalog = isCatalogQuery(q);
 ---
 
 <section class="mx-auto max-w-3xl px-4 pb-16 pt-12 text-center sm:px-6 sm:pt-16">
-  <h2 class="font-display text-3xl font-black uppercase leading-[0.95] tracking-tight break-words sm:text-5xl">Aún no tenemos “{q}”</h2>
+  <h2 class="font-display text-3xl font-black uppercase leading-[0.95] tracking-tight break-words sm:text-5xl">
+    {isCatalog ? "Sin productos con esos filtros" : `Aún no tenemos “${q}”`}
+  </h2>
   <p class="mt-4 text-lg">
     {
-      hasPriceFilter
-        ? "No hay resultados en ese rango de precio. Prueba quitando el filtro o busca algo de esto:"
+      hasFilters
+        ? "No hay resultados con los filtros activos. Prueba quitándolos o busca algo de esto:"
         : "Estamos sumando productos y tiendas cada semana. Prueba con algo de esto:"
     }
   </p>
+  {
+    hasFilters && (
+      <div class="mt-6">
+        <a
+          href={clearFiltersHref}
+          class="label-mono inline-flex min-h-11 items-center border-2 border-ink bg-ink px-5 font-semibold text-paper hover:bg-gold hover:text-ink"
+        >
+          {isCatalog ? "Ver catálogo completo" : "Quitar filtros"}
+        </a>
+      </div>
+    )
+  }
   <ul class="mt-6 flex flex-wrap justify-center gap-2">
     {
       CATEGORIES.map((c) => (
