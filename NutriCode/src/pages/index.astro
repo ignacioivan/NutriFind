@@ -51,9 +51,17 @@ try {
     {
       featured ? (
         <section class="mx-auto max-w-7xl sm:px-6" aria-labelledby="featured-title">
-          <h2 id="featured-title" class="px-4 pb-3 pt-8 font-display text-2xl font-black uppercase tracking-tight sm:px-0">
-            Productos sin gluten
-          </h2>
+          <div class="flex flex-wrap items-baseline justify-between gap-3 px-4 pb-3 pt-8 sm:px-0">
+            <h2 id="featured-title" class="font-display text-2xl font-black uppercase tracking-tight">
+              Productos sin gluten
+            </h2>
+            <a
+              href="/buscar"
+              class="label-mono inline-flex min-h-11 items-center font-semibold underline-offset-4 hover:underline"
+            >
+              Ver catálogo completo →
+            </a>
+          </div>
           <ProductGrid products={featured} />
         </section>
       ) : (

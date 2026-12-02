@@ -86,7 +86,6 @@ export default function LiveSearch({ initialValue = "", placeholder, inputClass 
         name="q"
         type="search"
         value={q}
-        required
         maxLength={80}
         autoComplete="off"
         placeholder={placeholder}
