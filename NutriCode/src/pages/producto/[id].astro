@@ -11,27 +11,39 @@ import PriceHistoryChart from "../../components/ui/price-history-chart.tsx";
 import { analyzeProductSpecs, formatCLP, formatDate } from "../../lib/format.ts";
 import {
   DataError,
+  getMultiStorePriceHistory,
   getProduct,
-  getProductPriceHistory,
+  getStoreComparison,
   similarProducts,
-  type PriceHistoryPoint,
   type Product,
+  type StoreComparison,
+  type StorePriceHistory,
 } from "../../lib/products.ts";
+
+function joinStoreNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} y ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")} y ${names[names.length - 1]}`;
+}
 
 const id = Number(Astro.params.id);
 if (!/^\d+$/.test(Astro.params.id ?? "") || !Number.isSafeInteger(id)) return Astro.rewrite("/404");
 
 let product: Product | null = null;
 let similar: Product[] = [];
-let priceHistory: PriceHistoryPoint[] = [];
+let storeComparison: StoreComparison | null = null;
+let historyByStore: StorePriceHistory = {};
 let failed = false;
 try {
   product = await getProduct(id);
   if (product) {
-    [similar, priceHistory] = await Promise.all([
+    [similar, storeComparison] = await Promise.all([
       similarProducts(product, 4),
-      getProductPriceHistory(product),
+      getStoreComparison(product),
     ]);
+    if (storeComparison) {
+      historyByStore = await getMultiStorePriceHistory(storeComparison);
+    }
   }
 } catch (e) {
   if (!(e instanceof DataError)) throw e;
@@ -42,6 +54,12 @@ try {
 if (!failed && !product) return Astro.rewrite("/404");
 const specs = product ? analyzeProductSpecs(product.name, product.price) : null;
 const folio = product ? `#${String(product.id).padStart(4, "0")}` : "";
+const availableOffers = storeComparison?.offers ?? [];
+const availableStoresText = product
+  ? joinStoreNames(availableOffers.length > 0 ? availableOffers.map((o) => o.store) : [product.store])
+  : "";
+const productCategory =
+  product?.category ?? availableOffers.find((o) => o.category)?.category ?? "Alimentos sin gluten";
 ---
 
 <Layout
@@ -66,23 +84,21 @@ const folio = product ? `#${String(product.id).padStart(4, "0")}` : "";
           </div>
 
           <article class="mx-auto grid max-w-7xl gap-8 px-4 pt-3 pb-6 sm:px-6 lg:grid-cols-[1fr_1.12fr] lg:items-stretch lg:gap-10 lg:pb-10">
-            {/* Columna izquierda: Galería de imagen + Historial de precios (bloque simétrico) */}
+            {/* Columna izquierda: Galería de imagen + Historial de precios (Opción C híbrida) */}
             <div class="flex flex-col gap-5">
               <ProductGallery images={product.images} alt={product.name} productId={product.id} />
 
-              <PriceHistoryChart
-                client:visible
-                productId={product.id}
-                productName={product.name}
-                currentPrice={product.price}
-                store={product.store}
-                updatedAt={product.updatedAt}
-                points={priceHistory}
-                defaultExpanded={true}
-              />
+              {storeComparison && (
+                <PriceHistoryChart
+                  client:visible
+                  comparison={storeComparison}
+                  historyByStore={historyByStore}
+                  updatedAt={product.updatedAt}
+                />
+              )}
             </div>
 
-            {/* Columna derecha: Encabezado + Precios por tienda + Información + Descripción editorial */}
+            {/* Columna derecha: Encabezado + Precios por tienda + Descripción editorial + Información */}
             <div class="flex flex-col gap-5">
               <div>
                 <p class="label-mono">{product.brand}{product.size && ` · ${product.size}`}</p>
@@ -97,49 +113,7 @@ const folio = product ? `#${String(product.id).padStart(4, "0")}` : "";
                 </div>
               </div>
 
-              <StorePrices product={product} />
-
-              <section class="border-2 border-ink bg-white" aria-labelledby="info-title">
-                <div class="flex items-center justify-between border-b-8 border-ink px-3.5 py-2">
-                  <h2 id="info-title" class="font-display text-lg font-black uppercase">
-                    Información
-                  </h2>
-                  <span class="font-mono text-[10px] font-semibold uppercase text-muted">
-                    Especificaciones
-                  </span>
-                </div>
-                <dl class="grid grid-cols-[8.5rem_1fr] text-sm">
-                  <dt class="label-mono flex items-center border-b border-r border-ink bg-paper/45 px-3.5 py-2 text-muted">
-                    Marca
-                  </dt>
-                  <dd class="border-b border-ink px-3.5 py-2 font-semibold text-ink">
-                    {product.brand}
-                  </dd>
-                  {product.size && (
-                    <>
-                      <dt class="label-mono flex items-center border-b border-r border-ink bg-paper/45 px-3.5 py-2 text-muted">
-                        Contenido
-                      </dt>
-                      <dd class="border-b border-ink px-3.5 py-2 font-medium text-ink">
-                        {product.size}
-                      </dd>
-                    </>
-                  )}
-                  <dt class="label-mono flex items-center border-b border-r border-ink bg-paper/45 px-3.5 py-2 text-muted">
-                    Disponible
-                  </dt>
-                  <dd class="flex items-center gap-2 border-b border-ink px-3.5 py-2 font-medium text-ink">
-                    <span class="inline-block size-2 border border-ink bg-best-price" aria-hidden="true" />
-                    <span>Sí · En catálogo de {product.store}</span>
-                  </dd>
-                  <dt class="label-mono flex items-center border-r border-ink bg-paper/45 px-3.5 py-2 text-muted">
-                    Actualizado
-                  </dt>
-                  <dd class="px-3.5 py-2 font-mono text-xs text-ink">
-                    <time datetime={product.updatedAt}>{formatDate(product.updatedAt)}</time>
-                  </dd>
-                </dl>
-              </section>
+              {storeComparison && <StorePrices comparison={storeComparison} />}
 
               <section class="flex flex-1 flex-col border-2 border-ink bg-white" aria-labelledby="desc-title">
                 <div class="flex items-center justify-between gap-2 border-b-8 border-ink px-3.5 py-3">
@@ -156,7 +130,7 @@ const folio = product ? `#${String(product.id).padStart(4, "0")}` : "";
                   </span>
                 </div>
 
-                {/* Bloque 1: Grilla superior de 3 celdas (espejo simétrico con KPIs de Historial) */}
+                {/* Bloque 1: Grilla superior de 3 celdas */}
                 <div class="grid grid-cols-1 border-b-2 border-ink sm:grid-cols-3">
                   <div class="border-b border-ink p-3 sm:border-r sm:border-b-0">
                     <span class="block font-mono text-[10px] font-semibold uppercase text-muted">
@@ -199,7 +173,7 @@ const folio = product ? `#${String(product.id).padStart(4, "0")}` : "";
                       ))}
                     </div>
                     <span class="mt-1 block font-mono text-[10px] text-muted">
-                      Verificado en {product.store}
+                      Verificado en {availableStoresText}
                     </span>
                   </div>
                 </div>
@@ -216,7 +190,7 @@ const folio = product ? `#${String(product.id).padStart(4, "0")}` : "";
                         <strong class="font-bold text-ink">{product.brand}</strong>
                         {product.size ? ` en formato de ${product.size}` : ""}. Producto clasificado y auditado dentro del repertorio especializado de alimentos{" "}
                         <span class="border-b-2 border-gold font-semibold text-ink">libres de gluten</span> disponibles en{" "}
-                        <strong class="font-bold text-ink">{product.store}</strong>.
+                        <strong class="font-bold text-ink">{availableStoresText}</strong>.
                       </p>
                     </div>
                   </div>
@@ -235,27 +209,54 @@ const folio = product ? `#${String(product.id).padStart(4, "0")}` : "";
                         02 · Trazabilidad de tienda
                       </span>
                       <p class="mt-1 font-mono text-[11px] leading-snug text-muted">
-                        Ficha sincronizada con <strong class="text-ink">{product.store}</strong> el{" "}
+                        Ficha sincronizada con <strong class="text-ink">{availableStoresText}</strong> el{" "}
                         <time datetime={product.updatedAt}>{formatDate(product.updatedAt)}</time>.
                       </p>
                     </div>
                   </div>
                 </div>
+              </section>
 
-                {/* Bloque 3: Pie de advertencia alimentaria (anclado al fondo para alinear el bloque) */}
-                <div class="mt-auto flex items-center justify-between gap-2 border-t border-dashed border-ink bg-paper px-3.5 py-2 font-mono text-[11px] text-muted">
-                  <span class="flex items-center gap-2">
-                    <span
-                      class="inline-flex size-4 shrink-0 items-center justify-center border border-ink bg-ink font-mono text-[10px] font-bold text-paper"
-                      aria-hidden="true"
-                    >
-                      !
-                    </span>
-                    <span>
-                      <strong class="font-bold uppercase text-ink">Aviso:</strong> Confirma certificación libre de trazas e ingredientes en el envase físico.
-                    </span>
+              <section class="border-2 border-ink bg-white" aria-labelledby="info-title">
+                <div class="flex items-center justify-between border-b-8 border-ink px-3.5 py-2">
+                  <h2 id="info-title" class="font-display text-lg font-black uppercase">
+                    Información
+                  </h2>
+                  <span class="font-mono text-[10px] font-semibold uppercase text-muted">
+                    Especificaciones
                   </span>
                 </div>
+                <dl class="grid grid-cols-[8.5rem_1fr] text-sm">
+                  <dt class="label-mono flex items-center border-b border-r border-ink bg-paper/45 px-3.5 py-2 text-muted">
+                    Marca
+                  </dt>
+                  <dd class="border-b border-ink px-3.5 py-2 font-semibold text-ink">
+                    {product.brand}
+                  </dd>
+                  {product.size && (
+                    <>
+                      <dt class="label-mono flex items-center border-b border-r border-ink bg-paper/45 px-3.5 py-2 text-muted">
+                        Contenido
+                      </dt>
+                      <dd class="border-b border-ink px-3.5 py-2 font-medium text-ink">
+                        {product.size}
+                      </dd>
+                    </>
+                  )}
+                  <dt class="label-mono flex items-center border-b border-r border-ink bg-paper/45 px-3.5 py-2 text-muted">
+                    Categoría
+                  </dt>
+                  <dd class="border-b border-ink px-3.5 py-2 font-medium text-ink">
+                    {productCategory}
+                  </dd>
+                  <dt class="label-mono flex items-center border-r border-ink bg-paper/45 px-3.5 py-2 text-muted">
+                    Actualizado
+                  </dt>
+                  <dd class="px-3.5 py-2 font-mono text-xs text-ink">
+                      <span>Su última actualización fue el </span>
+                    <time datetime={product.updatedAt}>{formatDate(product.updatedAt)}</time>
+                  </dd>
+                </dl>
               </section>
             </div>
           </article>

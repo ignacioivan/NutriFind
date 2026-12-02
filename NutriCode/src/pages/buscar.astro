@@ -5,15 +5,38 @@ import ProductGrid from "../components/product-grid.astro";
 import NoResults from "../components/no-results.astro";
 import ErrorState from "../components/error-state.astro";
 import Footer from "../components/footer.astro";
-import { PAGE_SIZE, parseFilters, type Filters } from "../lib/search.ts";
-import { DataError, searchProducts, type Product } from "../lib/products.ts";
+import {
+  isCatalogQuery,
+  PAGE_SIZE,
+  parseFilters,
+  type Filters,
+} from "../lib/search.ts";
+import {
+  DataError,
+  getAvailableBrands,
+  searchProducts,
+  type BrandOption,
+  type Product,
+} from "../lib/products.ts";
 
 const filters = parseFilters(Astro.url.searchParams);
-if (!filters.q) return Astro.redirect("/");
+const isCatalog = isCatalogQuery(filters.q);
 
+let brands: BrandOption[] = [];
 let result: { items: Product[]; total: number } | null = null;
+
 try {
-  result = await searchProducts(filters);
+  if (filters.brand) {
+    brands = await getAvailableBrands();
+    result = await searchProducts(filters, brands);
+  } else {
+    const [loadedBrands, loadedResult] = await Promise.all([
+      getAvailableBrands().catch(() => [] as BrandOption[]),
+      searchProducts(filters),
+    ]);
+    brands = loadedBrands;
+    result = loadedResult;
+  }
 } catch (e) {
   if (!(e instanceof DataError)) throw e;
   console.error(e.message);
@@ -21,34 +44,63 @@ try {
 }
 
 function urlWith(changes: Partial<Filters>): string {
-  const f = { ...filters, page: 1, ...changes };
-  const p = new URLSearchParams({ q: f.q });
+  const f: Filters = { ...filters, page: 1, ...changes };
+  const p = new URLSearchParams();
+  if (f.q) p.set("q", f.q);
   if (f.minPrice !== undefined) p.set("precioMin", String(f.minPrice));
   if (f.maxPrice !== undefined) p.set("precioMax", String(f.maxPrice));
+  if (f.brand) p.set("marca", f.brand);
+  if (f.sort === "precio_desc") p.set("orden", "precio_desc");
   if (f.page > 1) p.set("page", String(f.page));
-  return `/buscar?${p}`;
+  const qs = p.toString();
+  return qs ? `/buscar?${qs}` : "/buscar";
 }
 
 const lastPage = Math.max(1, Math.ceil((result?.total ?? 0) / PAGE_SIZE));
 if (result && filters.page > lastPage) return Astro.redirect(urlWith({ page: lastPage }));
 
 const PRICE_RANGES = [
-  { label: "< $5.000", minPrice: undefined, maxPrice: 4999 },
-  { label: "$5.000 – $10.000", minPrice: 5000, maxPrice: 10000 },
-  { label: "> $10.000", minPrice: 10001, maxPrice: undefined },
-];
+  { id: "lt5", label: "< $5.000", minPrice: undefined, maxPrice: 4999 },
+  { id: "mid", label: "$5.000 – $10.000", minPrice: 5000, maxPrice: 10000 },
+  { id: "gt10", label: "> $10.000", minPrice: 10001, maxPrice: undefined },
+] as const;
+
 const chips = PRICE_RANGES.map((r) => {
   const active = r.minPrice === filters.minPrice && r.maxPrice === filters.maxPrice;
   return {
     ...r,
     active,
-    href: active ? urlWith({ minPrice: undefined, maxPrice: undefined }) : urlWith({ minPrice: r.minPrice, maxPrice: r.maxPrice }),
+    href: active
+      ? urlWith({ minPrice: undefined, maxPrice: undefined })
+      : urlWith({ minPrice: r.minPrice, maxPrice: r.maxPrice }),
   };
 });
+
+const activePriceChip = chips.find((c) => c.active);
 const hasPriceFilter = filters.minPrice !== undefined || filters.maxPrice !== undefined;
+const activeBrand = brands.find((b) => b.slug === filters.brand);
+const hasBrandFilter = Boolean(filters.brand);
+const isDesc = filters.sort === "precio_desc";
+const activePanelFilterCount = (hasPriceFilter ? 1 : 0) + (hasBrandFilter ? 1 : 0);
+const hasAnyFilter = hasPriceFilter || hasBrandFilter || isDesc;
+
+const toggleSortHref = urlWith({ sort: isDesc ? "precio_asc" : "precio_desc" });
+const clearFiltersHref = urlWith({
+  minPrice: undefined,
+  maxPrice: undefined,
+  brand: undefined,
+  sort: "precio_asc",
+});
+
+const pageTitle = isCatalog
+  ? "Catálogo sin gluten — NutriFind"
+  : `“${filters.q}” — NutriFind`;
+const pageDescription = isCatalog
+  ? "Explora y compara precios de todos los productos sin gluten en supermercados de Chile."
+  : `Precios de ${filters.q} sin gluten en supermercados de Chile.`;
 ---
 
-<Layout title={`“${filters.q}” — NutriFind`} description={`Precios de ${filters.q} sin gluten en supermercados de Chile.`}>
+<Layout title={pageTitle} description={pageDescription}>
   <Header q={filters.q} compact />
   <main class="flex-1">
     {
@@ -56,33 +108,326 @@ const hasPriceFilter = filters.minPrice !== undefined || filters.maxPrice !== un
         <ErrorState title="No pudimos buscar" message="La base de datos no respondió. Intenta de nuevo en unos segundos." />
       ) : (
         <>
-          <div class="border-b border-ink">
-            <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-              <h1 class="label-mono" aria-live="polite">
-                {result.total} {result.total === 1 ? "resultado" : "resultados"} para “{filters.q}”{result.total > 1 && " — orden: menor precio ↓"}
-              </h1>
-              <ul class="-mx-4 flex gap-2 overflow-x-auto px-4 sm:mx-0 sm:px-0" aria-label="Filtrar por precio">
-                {chips.map((c) => (
-                  <li>
+          <section class="border-b-[1.5px] border-ink bg-paper" aria-label="Filtros de catálogo">
+            <div class="mx-auto max-w-7xl px-4 py-3 sm:px-6">
+              {/* Encabezado: contador + acciones desktop */}
+              <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-ink/20 pb-2.5 sm:pb-3">
+                <h1 class="flex flex-wrap items-center gap-2" aria-live="polite">
+                  <span class="font-mono text-xs font-bold uppercase tracking-wide bg-ink px-2 py-1 text-paper tabular-nums">
+                    {result.total} {result.total === 1 ? "producto" : "productos"}
+                  </span>
+                  <span class="label-mono font-semibold text-ink">
+                    {isCatalog ? "Catálogo completo sin gluten" : `Resultados para “${filters.q}”`}
+                  </span>
+                  {filters.q && isCatalog && (
+                    <span class="font-mono text-[11px] uppercase text-muted">
+                      · “{filters.q}” muestra todo
+                    </span>
+                  )}
+                </h1>
+
+                {/* Desktop: toggle rápido de orden + limpiar */}
+                <div class="hidden items-center gap-2 sm:flex">
+                  <a
+                    href={toggleSortHref}
+                    aria-label={isDesc ? "Ordenar de menor a mayor precio" : "Ordenar de mayor a menor precio"}
+                    class:list={[
+                      "label-mono inline-flex min-h-10 items-center gap-2 border-[1.5px] border-ink px-3 font-semibold transition-colors",
+                      isDesc
+                        ? "bg-ink text-paper hover:bg-gold hover:text-ink"
+                        : "bg-white text-ink hover:bg-ink hover:text-paper",
+                    ]}
+                  >
+                    <span class="inline-grid size-4 place-items-center border border-current text-[11px] leading-none" aria-hidden="true">
+                      {isDesc ? "↓" : "↑"}
+                    </span>
+                    <span>{isDesc ? "Mayor precio" : "Menor precio"}</span>
+                  </a>
+                  {hasAnyFilter && (
                     <a
-                      href={c.href}
-                      aria-current={c.active ? "true" : undefined}
-                      class:list={[
-                        "label-mono inline-flex min-h-11 items-center whitespace-nowrap border-[1.5px] border-ink px-3",
-                        c.active ? "bg-ink text-paper" : "bg-white hover:bg-ink hover:text-paper",
-                      ]}
+                      href={clearFiltersHref}
+                      class="label-mono inline-flex min-h-10 items-center border-[1.5px] border-dashed border-ink px-3 font-semibold text-ink hover:border-solid hover:bg-ink hover:text-paper"
                     >
-                      {c.label}
-                      {c.active && <span class="ml-2" aria-label="quitar filtro">×</span>}
+                      × Limpiar
                     </a>
-                  </li>
-                ))}
-              </ul>
+                  )}
+                </div>
+              </div>
+
+              {/* Desktop (Variante A): Rango de precio + Marca normalizada */}
+              <div class="hidden flex-wrap items-center justify-between gap-4 pt-3 sm:flex">
+                <div class="flex items-center gap-2.5">
+                  <span class="font-mono text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    Precio
+                  </span>
+                  <ul class="flex flex-wrap gap-1.5" aria-label="Filtrar por rango de precio">
+                    {chips.map((c) => (
+                      <li>
+                        <a
+                          href={c.href}
+                          aria-current={c.active ? "true" : undefined}
+                          class:list={[
+                            "label-mono inline-flex min-h-10 items-center whitespace-nowrap border-[1.5px] border-ink px-3 transition-colors",
+                            c.active
+                              ? "bg-ink font-bold text-paper"
+                              : "bg-white text-ink hover:bg-ink hover:text-paper",
+                          ]}
+                        >
+                          {c.label}
+                          {c.active && <span class="ml-2" aria-label="quitar filtro">×</span>}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {brands.length > 0 && (
+                  <form action="/buscar" method="get" class="flex items-center gap-2.5" data-brand-filter-form>
+                    {filters.q && <input type="hidden" name="q" value={filters.q} />}
+                    {filters.minPrice !== undefined && (
+                      <input type="hidden" name="precioMin" value={String(filters.minPrice)} />
+                    )}
+                    {filters.maxPrice !== undefined && (
+                      <input type="hidden" name="precioMax" value={String(filters.maxPrice)} />
+                    )}
+                    {isDesc && <input type="hidden" name="orden" value="precio_desc" />}
+                    <label
+                      for="brand-select-desktop"
+                      class="font-mono text-[11px] font-semibold uppercase tracking-wider text-muted"
+                    >
+                      Marca
+                    </label>
+                    <select
+                      id="brand-select-desktop"
+                      name="marca"
+                      data-auto-submit
+                      class:list={[
+                        "label-mono min-h-10 min-w-52 cursor-pointer appearance-none border-[1.5px] border-ink px-3 pr-8 text-ink",
+                        hasBrandFilter ? "bg-gold font-bold" : "bg-white",
+                      ]}
+                      style="background-image:url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23111111' d='M2 4l4 4 4-4z'/%3E%3C/svg%3E&quot;);background-repeat:no-repeat;background-position:right 10px center;"
+                    >
+                      <option value="">Todas las marcas ({brands.length})</option>
+                      {brands.map((b) => (
+                        <option value={b.slug} selected={filters.brand === b.slug}>
+                          {b.label} ({b.count})
+                        </option>
+                      ))}
+                    </select>
+                  </form>
+                )}
+              </div>
+
+              {/* Móvil (< 640px): Barra compacta [☰ Filtros] + [↑ Menor precio] */}
+              <div class="pt-2.5 sm:hidden">
+                <div class="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-open-filter-sheet
+                    aria-expanded="false"
+                    aria-controls="mobile-filter-sheet"
+                    class:list={[
+                      "label-mono inline-flex min-h-11 items-center justify-center gap-2 border-[1.5px] border-ink px-3 font-bold",
+                      activePanelFilterCount > 0 ? "bg-ink text-paper" : "bg-white text-ink",
+                    ]}
+                  >
+                    <span aria-hidden="true">☰</span>
+                    <span>Filtros</span>
+                    {activePanelFilterCount > 0 && (
+                      <span class="inline-grid min-w-[18px] h-[18px] place-items-center bg-gold px-1 text-[11px] font-bold text-ink">
+                        {activePanelFilterCount}
+                      </span>
+                    )}
+                  </button>
+                  <a
+                    href={toggleSortHref}
+                    aria-label={isDesc ? "Ordenar de menor a mayor precio" : "Ordenar de mayor a menor precio"}
+                    class:list={[
+                      "label-mono inline-flex min-h-11 items-center justify-center gap-2 border-[1.5px] border-ink px-3 font-semibold",
+                      isDesc ? "bg-ink text-paper" : "bg-white text-ink",
+                    ]}
+                  >
+                    <span class="inline-grid size-4 place-items-center border border-current text-[11px] leading-none" aria-hidden="true">
+                      {isDesc ? "↓" : "↑"}
+                    </span>
+                    <span>{isDesc ? "Mayor precio" : "Menor precio"}</span>
+                  </a>
+                </div>
+
+                {/* Píldoras removibles de filtros activos en móvil */}
+                {(activePriceChip || hasPriceFilter || activeBrand) && (
+                  <div class="mt-2 flex flex-wrap gap-1.5" aria-label="Filtros activos">
+                    {(activePriceChip || hasPriceFilter) && (
+                      <a
+                        href={urlWith({ minPrice: undefined, maxPrice: undefined })}
+                        class="font-mono inline-flex items-center gap-1.5 border border-ink bg-gold px-2 py-1 text-[11px] font-bold uppercase text-ink"
+                      >
+                        <span>
+                          {activePriceChip
+                            ? activePriceChip.label
+                            : `$${filters.minPrice ?? 0} – $${filters.maxPrice ?? "∞"}`}
+                        </span>
+                        <span aria-label="quitar filtro de precio">×</span>
+                      </a>
+                    )}
+                    {activeBrand && (
+                      <a
+                        href={urlWith({ brand: undefined })}
+                        class="font-mono inline-flex items-center gap-1.5 border border-ink bg-gold px-2 py-1 text-[11px] font-bold uppercase text-ink"
+                      >
+                        <span>{activeBrand.label}</span>
+                        <span aria-label="quitar filtro de marca">×</span>
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* M3 · Bottom Sheet móvil (zona natural del pulgar — estudio Steven Hoober) */}
+          <div
+            id="mobile-filter-sheet"
+            data-filter-sheet
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mobile-filter-sheet-title"
+            aria-hidden="true"
+            class="fixed inset-0 z-50 hidden items-end bg-ink/55 sm:hidden"
+          >
+            <div class="flex max-h-[82dvh] w-full flex-col border-t-[3px] border-ink bg-paper">
+              <div class="mx-auto mt-2.5 h-1 w-11 bg-ink" aria-hidden="true" />
+              <div class="flex items-center justify-between border-b-2 border-ink bg-white px-4 py-3 mt-2">
+                <h2 id="mobile-filter-sheet-title" class="label-mono font-bold text-ink">
+                  Filtros de catálogo
+                </h2>
+                <button
+                  type="button"
+                  data-close-filter-sheet
+                  aria-label="Cerrar filtros"
+                  class="inline-grid size-9 place-items-center border-[1.5px] border-ink bg-paper font-mono text-base font-bold text-ink"
+                >
+                  ×
+                </button>
+              </div>
+
+              <form
+                action="/buscar"
+                method="get"
+                data-mobile-sheet-form
+                class="flex min-h-0 flex-1 flex-col"
+              >
+                {filters.q && <input type="hidden" name="q" value={filters.q} />}
+                {isDesc && <input type="hidden" name="orden" value="precio_desc" />}
+                <input
+                  type="hidden"
+                  name="precioMin"
+                  value={filters.minPrice !== undefined ? String(filters.minPrice) : ""}
+                  disabled={filters.minPrice === undefined}
+                  data-sheet-min
+                />
+                <input
+                  type="hidden"
+                  name="precioMax"
+                  value={filters.maxPrice !== undefined ? String(filters.maxPrice) : ""}
+                  disabled={filters.maxPrice === undefined}
+                  data-sheet-max
+                />
+
+                <div class="flex-1 space-y-5 overflow-y-auto px-4 py-4">
+                  {/* 1. Rango de precio */}
+                  <fieldset class="space-y-2">
+                    <legend class="font-mono text-[11px] font-bold uppercase tracking-wider text-muted">
+                      Rango de precio
+                    </legend>
+                    <div class="grid grid-cols-1 gap-1.5">
+                      <button
+                        type="button"
+                        data-sheet-price-option
+                        data-min=""
+                        data-max=""
+                        aria-pressed={!hasPriceFilter ? "true" : "false"}
+                        class:list={[
+                          "label-mono flex min-h-11 w-full items-center justify-between border-[1.5px] border-ink px-3",
+                          !hasPriceFilter ? "bg-ink font-bold text-paper" : "bg-white text-ink",
+                        ]}
+                      >
+                        <span>Todos los precios</span>
+                        {!hasPriceFilter && <span aria-hidden="true">✓</span>}
+                      </button>
+                      {chips.map((c) => (
+                        <button
+                          type="button"
+                          data-sheet-price-option
+                          data-min={c.minPrice !== undefined ? String(c.minPrice) : ""}
+                          data-max={c.maxPrice !== undefined ? String(c.maxPrice) : ""}
+                          aria-pressed={c.active ? "true" : "false"}
+                          class:list={[
+                            "label-mono flex min-h-11 w-full items-center justify-between border-[1.5px] border-ink px-3",
+                            c.active ? "bg-ink font-bold text-paper" : "bg-white text-ink",
+                          ]}
+                        >
+                          <span>{c.label}</span>
+                          {c.active && <span aria-hidden="true">✓</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+
+                  {/* 2. Marca normalizada */}
+                  {brands.length > 0 && (
+                    <div class="space-y-2 border-t border-ink/20 pt-4">
+                      <label
+                        for="brand-select-mobile"
+                        class="block font-mono text-[11px] font-bold uppercase tracking-wider text-muted"
+                      >
+                        Marca
+                      </label>
+                      <select
+                        id="brand-select-mobile"
+                        name="marca"
+                        class:list={[
+                          "label-mono min-h-11 w-full cursor-pointer appearance-none border-[1.5px] border-ink px-3 pr-9 text-ink",
+                          hasBrandFilter ? "bg-gold font-bold" : "bg-white",
+                        ]}
+                        style="background-image:url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23111111' d='M2 4l4 4 4-4z'/%3E%3C/svg%3E&quot;);background-repeat:no-repeat;background-position:right 12px center;"
+                      >
+                        <option value="">Todas las marcas ({brands.length})</option>
+                        {brands.map((b) => (
+                          <option value={b.slug} selected={filters.brand === b.slug}>
+                            {b.label} ({b.count})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {/* Pie del Bottom Sheet (zona del pulgar) */}
+                <div class="flex gap-2 border-t-2 border-ink bg-white p-3">
+                  <a
+                    href={clearFiltersHref}
+                    class="label-mono inline-flex min-h-11 items-center justify-center border-[1.5px] border-ink bg-paper px-4 font-semibold text-ink"
+                  >
+                    Limpiar
+                  </a>
+                  <button
+                    type="submit"
+                    class="label-mono min-h-11 flex-1 border-2 border-ink bg-ink px-4 font-bold text-paper"
+                  >
+                    Aplicar filtros
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
 
           {result.total === 0 ? (
-            <NoResults q={filters.q} hasPriceFilter={hasPriceFilter} />
+            <NoResults
+              q={filters.q}
+              hasFilters={hasAnyFilter}
+              clearFiltersHref={clearFiltersHref}
+            />
           ) : (
             <div class="mx-auto max-w-7xl sm:px-6">
               <ProductGrid products={result.items} />
@@ -105,3 +450,117 @@ const hasPriceFilter = filters.minPrice !== undefined || filters.maxPrice !== un
   </main>
   <Footer />
 </Layout>
+
+<script>
+  function initSearchFilters() {
+    // 1. Auto-submit limpio del selector de marca en desktop (omite ?marca= vacío)
+    const brandSelect = document.querySelector<HTMLSelectElement>("[data-auto-submit]");
+    const brandForm = brandSelect?.closest("form");
+    if (brandSelect && brandForm && !brandSelect.dataset.bound) {
+      brandSelect.dataset.bound = "1";
+      brandSelect.addEventListener("change", () => {
+        if (!brandSelect.value) {
+          brandSelect.disabled = true;
+        }
+        brandForm.requestSubmit();
+      });
+    }
+
+    // 2. Bottom Sheet M3 móvil (accesible con Escape, backdrop y bloqueo de scroll)
+    const sheet = document.querySelector<HTMLElement>("[data-filter-sheet]");
+    const openBtn = document.querySelector<HTMLButtonElement>("[data-open-filter-sheet]");
+    const closeBtn = sheet?.querySelector<HTMLButtonElement>("[data-close-filter-sheet]");
+    if (!sheet || !openBtn || sheet.dataset.bound) return;
+    sheet.dataset.bound = "1";
+
+    const openSheet = () => {
+      sheet.classList.remove("hidden");
+      sheet.classList.add("flex");
+      sheet.setAttribute("aria-hidden", "false");
+      openBtn.setAttribute("aria-expanded", "true");
+      document.body.style.overflow = "hidden";
+      closeBtn?.focus();
+    };
+
+    const closeSheet = (returnFocus = true) => {
+      sheet.classList.add("hidden");
+      sheet.classList.remove("flex");
+      sheet.setAttribute("aria-hidden", "true");
+      openBtn.setAttribute("aria-expanded", "false");
+      document.body.style.overflow = "";
+      if (returnFocus) openBtn.focus();
+    };
+
+    openBtn.addEventListener("click", openSheet);
+    closeBtn?.addEventListener("click", () => closeSheet(true));
+    sheet.addEventListener("click", (e) => {
+      if (e.target === sheet) closeSheet(true);
+    });
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !sheet.classList.contains("hidden")) {
+        closeSheet(true);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+
+    // Sincronizar opciones de precio dentro del Bottom Sheet
+    const minInput = sheet.querySelector<HTMLInputElement>("[data-sheet-min]");
+    const maxInput = sheet.querySelector<HTMLInputElement>("[data-sheet-max]");
+    const priceButtons = sheet.querySelectorAll<HTMLButtonElement>("[data-sheet-price-option]");
+    priceButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const min = btn.dataset.min ?? "";
+        const max = btn.dataset.max ?? "";
+        if (minInput) {
+          minInput.value = min;
+          minInput.disabled = !min;
+        }
+        if (maxInput) {
+          maxInput.value = max;
+          maxInput.disabled = !max;
+        }
+        priceButtons.forEach((other) => {
+          const selected = other === btn;
+          other.setAttribute("aria-pressed", String(selected));
+          other.classList.toggle("bg-ink", selected);
+          other.classList.toggle("text-paper", selected);
+          other.classList.toggle("font-bold", selected);
+          other.classList.toggle("bg-white", !selected);
+          other.classList.toggle("text-ink", !selected);
+          const check = other.querySelector("[data-check], span:last-child");
+          if (other.children.length > 1 && check) check.remove();
+          if (selected) {
+            const mark = document.createElement("span");
+            mark.setAttribute("aria-hidden", "true");
+            mark.setAttribute("data-check", "1");
+            mark.textContent = "✓";
+            other.appendChild(mark);
+          }
+        });
+      });
+    });
+
+    // Evitar ?marca= vacío al enviar el formulario móvil y liberar scroll antes de navegar
+    const mobileForm = sheet.querySelector<HTMLFormElement>("[data-mobile-sheet-form]");
+    mobileForm?.addEventListener("submit", () => {
+      const mobileBrand = mobileForm.querySelector<HTMLSelectElement>('select[name="marca"]');
+      if (mobileBrand && !mobileBrand.value) {
+        mobileBrand.disabled = true;
+      }
+      document.body.style.overflow = "";
+    });
+
+    // Limpieza al cambiar de vista con ClientRouter
+    document.addEventListener(
+      "astro:before-swap",
+      () => {
+        document.body.style.overflow = "";
+        document.removeEventListener("keydown", onKeyDown);
+      },
+      { once: true },
+    );
+  }
+
+  document.addEventListener("astro:page-load", initSearchFilters);
+</script>

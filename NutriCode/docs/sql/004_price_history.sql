@@ -1,13 +1,24 @@
 -- =============================================================================
 -- NutriFind — Tabla public.historial_precios + Trigger Automático de Scraping
+-- Adaptado a public.productos_integrales (Lider, Jumbo y Tottus)
 -- Ejecutar en Supabase SQL Editor bloque por bloque (Bloque 1 -> Bloque 2 -> Bloque 3)
 -- =============================================================================
 
 -- =============================================================================
--- BLOQUE 1: Tabla public.historial_precios + Carga inicial desde productos_demo
--- Nota: product_id guarda el id del producto sin FK rígida para no bloquear
--- los scrapers de Martín ni futuras recargas de catálogo.
+-- BLOQUE 1: Función auxiliar de tienda + Tabla public.historial_precios + Carga inicial
 -- =============================================================================
+create or replace function public.resolve_store_from_url(p_url text)
+returns text
+language sql
+immutable
+as $$
+  select case
+    when lower(coalesce(p_url, '')) like '%jumbo.cl%' then 'Jumbo'
+    when lower(coalesce(p_url, '')) like '%tottus.cl%' then 'Tottus'
+    else 'Lider'
+  end;
+$$;
+
 create table if not exists public.historial_precios (
   id_historial bigint generated always as identity primary key,
   product_id bigint not null check (product_id > 0),
@@ -20,16 +31,17 @@ create table if not exists public.historial_precios (
 create index if not exists idx_historial_precios_product_fecha
   on public.historial_precios(product_id, fecha_captura asc);
 
--- Poblar la 1ª captura histórica para todos los productos actuales en productos_demo
+-- Poblar la 1ª captura histórica para todos los productos actuales en productos_integrales
 insert into public.historial_precios (product_id, tienda, precio_registrado, disponible, fecha_captura)
 select
   p.id,
-  coalesce(nullif(trim(p.supermercado), ''), 'Lider'),
-  p.precio,
-  true,
-  coalesce(p.created_at, now())
-from public.productos_demo p
+  public.resolve_store_from_url(p.url_origen),
+  round(p.precio)::integer,
+  coalesce(p.disponible, true),
+  coalesce(p.scraped_at, p.created_at, now())
+from public.productos_integrales p
 where p.precio is not null
+  and p.precio >= 0
   and not exists (
     select 1
     from public.historial_precios h
@@ -48,7 +60,6 @@ grant select on table public.historial_precios to anon, authenticated;
 
 alter table public.historial_precios enable row level security;
 
-drop policy if exists "Public can read price history" on public.historial_precios;
 create policy "Public can read price history"
   on public.historial_precios
   for select
@@ -57,10 +68,9 @@ create policy "Public can read price history"
 
 
 -- =============================================================================
--- BLOQUE 3: Trigger automático al ejecutar el scraper sobre productos_demo
--- Cada vez que el scraper inserte un producto o actualice su fila, guarda el
--- precio en historial_precios si cambió el precio o si pasaron +12h desde la
--- última captura de ese producto.
+-- BLOQUE 3: Trigger automático al ejecutar scrapers sobre productos_integrales
+-- Guarda un nuevo punto en historial_precios si el precio cambió o si pasaron
+-- más de 12 horas desde la última captura registrada para ese producto.
 -- =============================================================================
 create or replace function public.record_product_price_history()
 returns trigger
@@ -69,12 +79,15 @@ security definer
 set search_path = public
 as $$
 declare
+  v_price integer;
   v_last_price integer;
   v_last_date timestamptz;
 begin
   if new.precio is null or new.precio < 0 then
     return new;
   end if;
+
+  v_price := round(new.precio)::integer;
 
   select h.precio_registrado, h.fecha_captura
     into v_last_price, v_last_date
@@ -83,9 +96,8 @@ begin
   order by h.fecha_captura desc
   limit 1;
 
-  -- Registrar si es primera vez, si el precio varió, o si es un nuevo barrido (>12h)
   if v_last_price is null
-     or v_last_price <> new.precio
+     or v_last_price <> v_price
      or v_last_date < (now() - interval '12 hours') then
     insert into public.historial_precios (
       product_id,
@@ -96,10 +108,10 @@ begin
     )
     values (
       new.id,
-      coalesce(nullif(trim(new.supermercado), ''), 'Lider'),
-      new.precio,
-      true,
-      now()
+      public.resolve_store_from_url(new.url_origen),
+      v_price,
+      coalesce(new.disponible, true),
+      coalesce(new.scraped_at, now())
     );
   end if;
 
@@ -107,8 +119,7 @@ begin
 end;
 $$;
 
-drop trigger if exists trg_productos_demo_price_history on public.productos_demo;
-create trigger trg_productos_demo_price_history
-  after insert or update on public.productos_demo
+create or replace trigger trg_productos_integrales_price_history
+  after insert or update on public.productos_integrales
   for each row
   execute function public.record_product_price_history();
