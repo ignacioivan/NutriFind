@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import shutil
+import sys
 import time
 import unicodedata
 from datetime import datetime, timezone
@@ -10,7 +12,6 @@ from playwright.sync_api import sync_playwright
 from supabase import create_client, Client
 
 load_dotenv()
-supabase: Client = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
 
 TABLA = "productos_integrales"
 ON_CONFLICT = "url_origen"
@@ -18,18 +19,35 @@ ON_CONFLICT = "url_origen"
 MAX_PAGINAS = 1
 PAUSA = 2
 TRAER_DETALLE = False         # entra a la ficha de cada producto (categoría y disponibilidad)
-LIMITE_PRUEBA = None           # prueba primero con 3; luego pon None para procesar todos
+LIMITE_PRUEBA = None          # prueba primero con 3; luego pon None para procesar todos
 
 # True = sube solo productos cuyo nombre dice sin gluten / libre de gluten,
 # o de marcas especializadas (ver MARCAS_SIN_GLUTEN). Descarta jamón, pan rallado, etc.
 SOLO_SIN_GLUTEN = True
-# Marcas cuyo nombre sugiere que son sin gluten (suposición mía). Se suben, pero sin_gluten queda en NULL.
-MARCAS_SIN_GLUTEN = {"no+gluten", "noglut"}
+MARCAS_SIN_GLUTEN = {"no+gluten", "noglut", "schar"}
 EXCLUIR_CATEGORIAS = set()   # ej: {"J0102020201"} para excluir cervezas
 
-URL_LISTADO = "https://www.tottus.cl/tottus-cl/buscar?Ntt=sin+gluten"
+URLS_LISTADO = [
+    "https://www.tottus.cl/tottus-cl/buscar?Ntt=sin+gluten",
+    "https://www.tottus.cl/tottus-cl/buscar?Ntt=libre+de+gluten",
+    "https://www.tottus.cl/tottus-cl/buscar?Ntt=pasta+sin+gluten",
+    "https://www.tottus.cl/tottus-cl/buscar?Ntt=pan+sin+gluten",
+    "https://www.tottus.cl/tottus-cl/buscar?Ntt=galletas+sin+gluten",
+    "https://www.tottus.cl/tottus-cl/buscar?Ntt=harina+sin+gluten",
+    "https://www.tottus.cl/tottus-cl/buscar?Ntt=schar",
+]
 _pagina = None
 BLOQUEOS = ("robot or human", "just a moment", "access denied", "attention required")
+
+
+def get_supabase() -> Client:
+    url = os.getenv("SUPABASE_URL")
+    key = os.getenv("SUPABASE_KEY")
+    if not url or not key:
+        raise RuntimeError(
+            "Faltan SUPABASE_URL o SUPABASE_KEY en NutriCode/scrapers/.env"
+        )
+    return create_client(url, key)
 
 
 # ---------- UTILIDADES ----------
@@ -61,7 +79,7 @@ def texto_limpio(valor):
 
 def nombre_dice_sin_gluten(nombre):
     t = sin_acentos(nombre)
-    return bool(re.search(r"\b(sin|libre de)\s+gluten\b|gluten[\s-]*free", t))
+    return bool(re.search(r"\b(sin|libre de)\s+gluten\b|gluten[\s-]*free|\bno\s*\+?\s*gluten\b", t))
 
 
 # ---------- NAVEGADOR ----------
@@ -137,7 +155,7 @@ def parsear_item(it, ahora):
         "disponible": True,
         "imagenes": imagenes,
         "formato": str(formato).lower() if formato else None,
-        "sin_gluten": True if explicito else None,
+        "sin_gluten": True if (explicito or marca_especial) else None,
         "sku": str(it.get("skuId") or it.get("productId") or "") or None,
         "ean": None,
         "info_nutricional": None,
@@ -243,7 +261,7 @@ def enriquecer(productos):
 
 
 # ---------- SUBIDA ----------
-def subir(productos):
+def subir(productos, dry_run=False):
     if not productos:
         print("No hay productos para subir.")
         return
@@ -251,6 +269,13 @@ def subir(productos):
     datos = list({p["url_origen"]: p for p in productos}.values())
     print(f"Después de quitar duplicados: {len(datos)}")
 
+    if dry_run:
+        print(f"[DRY-RUN] Listos para subir: {len(datos)} productos (no se escribió en Supabase).")
+        for p in datos[:10]:
+            print(f"  - {p['nombre']} | {p['marca']} | ${p['precio']}")
+        return
+
+    supabase = get_supabase()
     try:
         resp = supabase.table(TABLA).upsert(datos, on_conflict=ON_CONFLICT).execute()
         print(f"Subidos correctamente: {len(resp.data)} de {len(datos)}")
@@ -272,12 +297,29 @@ def subir(productos):
 
 
 if __name__ == "__main__":
+    dry_run = "--dry-run" in sys.argv
+    headless = "--headless" in sys.argv or os.getenv("SCRAPER_HEADLESS") == "1"
+
     with sync_playwright() as pw:
-        navegador = pw.chromium.launch(headless=False)
+        exe = shutil.which("chromium") or shutil.which("google-chrome-stable")
+        try:
+            navegador = pw.chromium.launch(headless=headless)
+        except Exception:
+            if not exe:
+                raise
+            navegador = pw.chromium.launch(headless=headless, executable_path=exe)
         _pagina = navegador.new_page()
 
-        productos = extraer_tottus(URL_LISTADO)
+        por_url = {}
+        for enlace in URLS_LISTADO:
+            lote = extraer_tottus(enlace)
+            if not lote:
+                print("Sin resultados o bloqueo detectado; corto consultas adicionales de Tottus.")
+                break
+            for p in lote:
+                por_url.setdefault(p["url_origen"], p)
 
+        productos = list(por_url.values())
         if LIMITE_PRUEBA:
             productos = productos[:LIMITE_PRUEBA]
         if TRAER_DETALLE:
@@ -285,7 +327,5 @@ if __name__ == "__main__":
 
         navegador.close()
 
-    for p in productos:
-        print({k: p.get(k) for k in ("nombre", "marca", "precio", "categoria", "disponible", "formato", "sin_gluten")})
-
-    subir(productos)
+    print(f"\nTotal productos únicos válidos de Tottus: {len(productos)}")
+    subir(productos, dry_run=dry_run)

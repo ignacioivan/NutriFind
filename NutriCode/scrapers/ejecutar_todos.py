@@ -16,7 +16,7 @@ PAUSA_ENTRE_TIENDAS = 10      # segundos
 TIMEOUT_POR_SCRAPER = 15 * 60  # 15 minutos máximo por tienda
 
 
-def correr(nombre, archivo):
+def correr(nombre, archivo, extra_args):
     ruta = CARPETA / archivo
     if not ruta.exists():
         print(f"✗ No encuentro {ruta}")
@@ -25,9 +25,9 @@ def correr(nombre, archivo):
     print(f"\n{'=' * 60}\n▶ {nombre} ({archivo})\n{'=' * 60}")
     inicio = time.time()
     try:
-        # sys.executable = el python de tu venv; cwd = carpeta scrapers
+        # sys.executable = el python del entorno actual (uv / venv); cwd = carpeta scrapers
         res = subprocess.run(
-            [sys.executable, str(ruta)],
+            [sys.executable, str(ruta), *extra_args],
             cwd=CARPETA,
             timeout=TIMEOUT_POR_SCRAPER,
         )
@@ -38,13 +38,14 @@ def correr(nombre, archivo):
 
 
 def main():
-    # Opcional: python ejecutar_todos.py jumbo tottus  -> corre solo esas
-    pedidos = [a.lower() for a in sys.argv[1:]]
+    # Opcional: uv run ejecutar_todos.py jumbo tottus --dry-run --headless
+    extra_args = [a for a in sys.argv[1:] if a.startswith("--")]
+    pedidos = [a.lower() for a in sys.argv[1:] if not a.startswith("--")]
     lista = [s for s in SCRAPERS if not pedidos or s[0].lower() in pedidos]
 
     resumen = []
     for i, (nombre, archivo) in enumerate(lista):
-        estado, seg = correr(nombre, archivo)
+        estado, seg = correr(nombre, archivo, extra_args)
         resumen.append((nombre, estado, seg))
         if i < len(lista) - 1:
             print(f"\n(pausa de {PAUSA_ENTRE_TIENDAS}s antes de la siguiente tienda)")

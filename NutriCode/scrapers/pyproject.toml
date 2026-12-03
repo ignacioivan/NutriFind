@@ -1,0 +1,12 @@
+[project]
+name = "nutrifind-scrapers"
+version = "0.1.0"
+description = "Scrapers de catálogo sin gluten (Jumbo, Tottus, Lider) para NutriFind"
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.12",
+    "cloudscraper>=1.2.71",
+    "playwright>=1.49",
+    "python-dotenv>=1.0",
+    "supabase>=2.10",
+]
