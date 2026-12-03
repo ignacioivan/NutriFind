@@ -22,15 +22,17 @@ const several = uniqueImages.length > 1;
       ) : (
         uniqueImages.map((src, i) => (
           <div class="relative aspect-square w-full shrink-0 snap-center" data-img-container>
-            <div
-              data-img-skeleton
-              aria-hidden="true"
-              class="nf-skeleton absolute inset-0 grid place-items-center transition-opacity duration-200"
-            >
-              <span class="font-mono text-xs font-semibold uppercase tracking-wider text-muted/70">
-                Cargando imagen...
-              </span>
-            </div>
+            {i > 0 && (
+              <div
+                data-img-skeleton
+                aria-hidden="true"
+                class="nf-skeleton absolute inset-0 grid place-items-center transition-opacity duration-200"
+              >
+                <span class="font-mono text-xs font-semibold uppercase tracking-wider text-muted/70">
+                  Cargando imagen...
+                </span>
+              </div>
+            )}
             <img
               id={`foto-${i + 1}`}
               src={imageUrl(src, 800)}
@@ -40,9 +42,9 @@ const several = uniqueImages.length > 1;
               loading={i === 0 ? "eager" : "lazy"}
               fetchpriority={i === 0 ? "high" : undefined}
               transition:name={i === 0 ? `img-${productId}` : undefined}
-              onload="this.style.opacity='1';if(this.previousElementSibling){this.previousElementSibling.style.opacity='0';}"
+              onload={i > 0 ? "this.style.opacity='1';if(this.previousElementSibling){this.previousElementSibling.style.opacity='0';}" : undefined}
               onerror="this.parentElement.replaceWith(Object.assign(document.createElement('div'),{className:'label-mono grid aspect-square w-full shrink-0 place-items-center text-muted',textContent:'Sin imagen'}))"
-              style="opacity: 0;"
+              style={i > 0 ? "opacity: 0;" : undefined}
               class="relative z-10 size-full object-contain p-6 transition-opacity duration-200 sm:p-10"
             />
           </div>
