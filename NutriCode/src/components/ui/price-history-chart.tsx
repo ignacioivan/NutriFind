@@ -91,6 +91,7 @@ export default function PriceHistoryChart({
 
   const [activeTab, setActiveTab] = useState<HistoryTab>(defaultTab);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [mobileOpen, setMobileOpen] = useState(false);
 
   const effectiveTab: HistoryTab =
     activeTab === "General"
@@ -300,13 +301,74 @@ export default function PriceHistoryChart({
   const focusSlot = timeline[focusIdx];
   const colWidth = count > 1 ? Math.max(44, Math.round(spanX / (count - 1))) : 80;
 
+  const capturesLabel = `${count} ${count === 1 ? "captura" : "capturas"}`;
+
   return (
     <section
-      className="flex min-w-0 flex-1 flex-col border-2 border-ink bg-white"
-      aria-labelledby="price-history-heading"
+      className={[
+        "flex min-w-0 flex-1 flex-col border-2 border-ink bg-white",
+        !mobileOpen ? "shadow-[3px_3px_0_#111111] lg:shadow-none" : "",
+      ].join(" ")}
+      aria-label="Historial de precios"
     >
-      {/* Cabecera */}
-      <div className="flex items-center justify-between gap-2 border-b-8 border-ink px-3 py-2.5 sm:px-3.5 sm:py-3">
+      {/* Cabecera móvil desplegable (< lg): cerrada por defecto para no generar ruido visual */}
+      <button
+        type="button"
+        onClick={() => setMobileOpen((v) => !v)}
+        aria-expanded={mobileOpen}
+        aria-controls="price-history-panel"
+        className={[
+          "flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-3 text-left transition-colors lg:hidden",
+          mobileOpen
+            ? "border-b-8 border-ink bg-white"
+            : "bg-[#fcfaf5] hover:bg-paper",
+        ].join(" ")}
+      >
+        <span className="min-w-0">
+          <span className="flex items-center gap-2">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="square"
+              strokeLinejoin="miter"
+              aria-hidden="true"
+              className="shrink-0 text-ink"
+            >
+              <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
+              <polyline points="16 7 22 7 22 13" />
+            </svg>
+            <span className="font-display text-[15px] font-black uppercase leading-tight tracking-tight text-ink">
+              Historial de precios
+            </span>
+          </span>
+          <span className="mt-1 block font-mono text-[10.5px] text-muted">
+            {mobileOpen ? (
+              <>{capturesLabel} · Toca para ocultar</>
+            ) : (
+              <>
+                Mín. <strong className="font-bold text-best-price">{kpis.c2.value}</strong> · {capturesLabel} · Toca para ver
+              </>
+            )}
+          </span>
+        </span>
+
+        <span
+          aria-hidden="true"
+          className={[
+            "inline-grid size-7 shrink-0 place-items-center border-2 border-ink font-mono text-base font-bold leading-none transition-colors",
+            mobileOpen ? "bg-ink text-paper" : "bg-gold text-ink",
+          ].join(" ")}
+        >
+          {mobileOpen ? "−" : "+"}
+        </span>
+      </button>
+
+      {/* Cabecera desktop (>= lg): siempre abierta y visible */}
+      <div className="hidden items-center justify-between gap-2 border-b-8 border-ink px-3.5 py-3 lg:flex">
         <div className="flex min-w-0 items-center gap-2">
           <svg
             width="16"
@@ -323,18 +385,21 @@ export default function PriceHistoryChart({
             <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
             <polyline points="16 7 22 7 22 13" />
           </svg>
-          <h2
-            id="price-history-heading"
-            className="font-display text-[15px] font-black uppercase leading-tight tracking-tight sm:text-lg"
-          >
+          <h2 className="font-display text-lg font-black uppercase leading-tight tracking-tight">
             Historial de precios
           </h2>
         </div>
 
         <span className="shrink-0 whitespace-nowrap border-[1.5px] border-ink bg-paper px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
-          {count} {count === 1 ? "captura" : "capturas"}
+          {capturesLabel}
         </span>
       </div>
+
+      {/* Contenido desplegable en móvil, siempre visible en desktop */}
+      <div
+        id="price-history-panel"
+        className={mobileOpen ? "flex min-w-0 flex-1 flex-col" : "hidden min-w-0 flex-1 flex-col lg:flex"}
+      >
 
       {/* Mini-pestañas por supermercado (Opción C Híbrida) */}
       <div
@@ -988,6 +1053,7 @@ export default function PriceHistoryChart({
                 ? `Comparando evolución en ${joinStoreNames(availableStores)}`
                 : `Evolución exclusiva de ${effectiveTab} (${count} capturas)`}
         </span>
+      </div>
       </div>
     </section>
   );
