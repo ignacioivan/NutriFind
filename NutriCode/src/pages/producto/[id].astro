@@ -83,24 +83,28 @@ const productCategory =
             </span>
           </div>
 
-          <article class="mx-auto grid max-w-7xl gap-8 px-4 pt-3 pb-6 sm:px-6 lg:grid-cols-[1fr_1.12fr] lg:items-stretch lg:gap-10 lg:pb-10">
-            {/* Columna izquierda: Galería de imagen + Historial de precios (Opción C híbrida) */}
-            <div class="flex min-w-0 flex-col gap-5">
-              <ProductGallery images={product.images} alt={product.name} productId={product.id} />
+          <article class="mx-auto flex max-w-7xl flex-col gap-5 px-4 pt-3 pb-6 sm:px-6 lg:grid lg:grid-cols-[1fr_1.12fr] lg:items-stretch lg:gap-10 lg:pb-10">
+            {/* Columna izquierda en desktop (en móvil se disuelve con contents para respetar el orden táctil) */}
+            <div class="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-5">
+              <div class="order-2 min-w-0 lg:order-none">
+                <ProductGallery images={product.images} alt={product.name} productId={product.id} />
+              </div>
 
               {storeComparison && (
-                <PriceHistoryChart
-                  client:visible
-                  comparison={storeComparison}
-                  historyByStore={historyByStore}
-                  updatedAt={product.updatedAt}
-                />
+                <div class="order-4 flex min-w-0 flex-col lg:order-none lg:flex-1">
+                  <PriceHistoryChart
+                    client:idle
+                    comparison={storeComparison}
+                    historyByStore={historyByStore}
+                    updatedAt={product.updatedAt}
+                  />
+                </div>
               )}
             </div>
 
-            {/* Columna derecha: Encabezado + Precios por tienda + Descripción editorial + Información */}
-            <div class="flex min-w-0 flex-col gap-5">
-              <div>
+            {/* Columna derecha en desktop: Título + Precios por tienda + Descripción + Información */}
+            <div class="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-5">
+              <div class="order-1 min-w-0 lg:order-none">
                 <p class="label-mono">{product.brand}{product.size && ` · ${product.size}`}</p>
                 <h1 class="mt-2 font-display text-[clamp(1.75rem,3.8vw,2.65rem)] font-black leading-[1.03] tracking-tight">
                   {product.name}
@@ -113,9 +117,13 @@ const productCategory =
                 </div>
               </div>
 
-              {storeComparison && <StorePrices comparison={storeComparison} />}
+              {storeComparison && (
+                <div class="order-3 min-w-0 lg:order-none">
+                  <StorePrices comparison={storeComparison} />
+                </div>
+              )}
 
-              <section class="flex flex-1 flex-col border-2 border-ink bg-white" aria-labelledby="desc-title">
+              <section class="order-5 flex min-w-0 flex-1 flex-col border-2 border-ink bg-white lg:order-none" aria-labelledby="desc-title">
                 <div class="flex items-center justify-between gap-2 border-b-8 border-ink px-3.5 py-3">
                   <div>
                     <h2 id="desc-title" class="font-display text-lg font-black uppercase tracking-tight">
@@ -217,7 +225,7 @@ const productCategory =
                 </div>
               </section>
 
-              <section class="border-2 border-ink bg-white" aria-labelledby="info-title">
+              <section class="order-6 min-w-0 border-2 border-ink bg-white lg:order-none" aria-labelledby="info-title">
                 <div class="flex items-center justify-between border-b-8 border-ink px-3.5 py-2">
                   <h2 id="info-title" class="font-display text-lg font-black uppercase">
                     Información
