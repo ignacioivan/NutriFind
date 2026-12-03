@@ -33,7 +33,7 @@ const { productId, productName, variant = "corner" } = Astro.props;
       "overflow-hidden whitespace-nowrap font-mono text-[11px] font-semibold uppercase tracking-tight",
       "transition-[max-width,opacity,margin] delay-75 duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
       variant === "corner"
-        ? "mr-0 max-w-0 opacity-0 group-hover/save:mr-2 group-hover/save:max-w-36 group-hover/save:opacity-100 group-focus-visible/save:mr-2 group-focus-visible/save:max-w-36 group-focus-visible/save:opacity-100"
+        ? "hidden sm:inline-block mr-0 max-w-0 opacity-0 group-hover/save:mr-2 group-hover/save:max-w-36 group-hover/save:opacity-100 group-focus-visible/save:mr-2 group-focus-visible/save:max-w-36 group-focus-visible/save:opacity-100"
         : "mr-2 max-w-44 opacity-100",
     ]}
   >

@@ -1,6 +1,10 @@
 import { useMemo, useState } from "react";
 import { formatCLP } from "../../lib/format.ts";
 import {
+  buildTimelineWithCarryForward,
+  resolveStackedLabelYs,
+} from "../../lib/price-history-series.ts";
+import {
   ACTIVE_STORES,
   STORE_SHORT,
   type StoreComparison,
@@ -19,45 +23,25 @@ type HistoryTab = "General" | StoreName;
 
 const STORE_META: Record<
   StoreName,
-  { color: string; dash?: string; badgeClass: string }
+  { color: string; tintFill: string; dash?: string; badgeClass: string }
 > = {
   Lider: {
     color: "#1d4ed8",
+    tintFill: "#dbeafe",
     badgeClass: "bg-[#dbeafe] text-[#1e3a8a]",
   },
   Jumbo: {
     color: "#15803d",
+    tintFill: "#dcfce7",
     badgeClass: "bg-[#dcfce7] text-[#14532d]",
   },
   Tottus: {
     color: "#c2410c",
+    tintFill: "#ffedd5",
     dash: "6 3",
     badgeClass: "bg-[#ffedd5] text-[#7c2d12]",
   },
 };
-
-function dateKey(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10) || "actual";
-  return new Intl.DateTimeFormat("en-CA", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    timeZone: "America/Santiago",
-  }).format(d);
-}
-
-function shortDate(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "Reciente";
-  return new Intl.DateTimeFormat("es-CL", {
-    day: "2-digit",
-    month: "short",
-    timeZone: "America/Santiago",
-  })
-    .format(d)
-    .replace(".", "");
-}
 
 function joinStoreNames(names: StoreName[]): string {
   if (names.length <= 1) return names[0] ?? "";
@@ -78,6 +62,10 @@ function computeBounds(values: number[]) {
   const bottom = Math.max(0, min - pad);
   const mid = Math.round((top + bottom) / 20) * 10;
   return { top, mid, bottom };
+}
+
+function badgeWidthFor(label: string): number {
+  return Math.max(78, Math.min(126, Math.round(label.length * 7.2 + 22)));
 }
 
 export default function PriceHistoryChart({
@@ -143,33 +131,18 @@ export default function PriceHistoryChart({
     [availableStores, effectiveTab, isGeneral, offerByStore],
   );
 
-  // Alinea puntos de todas las tiendas visibles en una sola línea temporal por fecha
-  const timeline = useMemo(() => {
-    const bucketMap = new Map<
-      string,
-      { key: string; iso: string; label: string; prices: Partial<Record<StoreName, number>> }
-    >();
-
-    for (const store of visibleStores) {
-      const pts = activeSeriesByStore.get(store) ?? [];
-      for (const pt of pts) {
-        const key = dateKey(pt.capturedAt);
-        let bucket = bucketMap.get(key);
-        if (!bucket) {
-          bucket = {
-            key,
-            iso: pt.capturedAt,
-            label: shortDate(pt.capturedAt),
-            prices: {},
-          };
-          bucketMap.set(key, bucket);
-        }
-        bucket.prices[store] = pt.price;
-      }
-    }
-
-    const sorted = Array.from(bucketMap.values()).sort((a, b) => a.key.localeCompare(b.key));
-    return sorted;
+  // Línea temporal unificada con carry-forward de precio vigente
+  const { timeline, lines } = useMemo(() => {
+    const built = buildTimelineWithCarryForward(visibleStores, activeSeriesByStore);
+    return {
+      timeline: built.timeline,
+      lines: built.series.map((s) => ({
+        ...s,
+        color: STORE_META[s.store].color,
+        tintFill: STORE_META[s.store].tintFill,
+        dash: STORE_META[s.store].dash,
+      })),
+    };
   }, [activeSeriesByStore, visibleStores]);
 
   const count = timeline.length;
@@ -178,25 +151,8 @@ export default function PriceHistoryChart({
       ? selectedIdx
       : Math.max(0, count - 1);
 
-  const lines = useMemo(
-    () =>
-      visibleStores.map((store) => ({
-        store,
-        color: STORE_META[store].color,
-        dash: STORE_META[store].dash,
-        points: timeline
-          .map((slot, idx) =>
-            slot.prices[store] !== undefined
-              ? { idx, price: slot.prices[store]!, label: slot.label }
-              : null,
-          )
-          .filter((p): p is { idx: number; price: number; label: string } => p !== null),
-      })),
-    [timeline, visibleStores],
-  );
-
   const allValues = useMemo(
-    () => lines.flatMap((l) => l.points.map((p) => p.price)),
+    () => lines.flatMap((l) => l.capturedPoints.map((p) => p.price)),
     [lines],
   );
 
@@ -215,7 +171,7 @@ export default function PriceHistoryChart({
     if (isGeneral) {
       const latestEntries = lines
         .map((l) => {
-          const last = l.points[l.points.length - 1];
+          const last = l.capturedPoints[l.capturedPoints.length - 1];
           return last ? { store: l.store, price: last.price } : null;
         })
         .filter((e): e is { store: StoreName; price: number } => e !== null)
@@ -230,7 +186,7 @@ export default function PriceHistoryChart({
       let maxVal = -Infinity;
 
       for (const l of lines) {
-        for (const pt of l.points) {
+        for (const pt of l.capturedPoints) {
           if (pt.price < minVal) {
             minVal = pt.price;
             minStore = l.store;
@@ -249,7 +205,7 @@ export default function PriceHistoryChart({
         c1: {
           label: "Mejor actual",
           value: formatCLP(bestNow.price),
-          sub: `${joinStoreNames(tiedBest.map((t) => t.store))} · Hoy`,
+          sub: `${joinStoreNames(tiedBest.map((t) => t.store))} · Vigente`,
         },
         c2: {
           label: "Mínimo histórico",
@@ -266,7 +222,7 @@ export default function PriceHistoryChart({
     }
 
     const singleLine = lines[0];
-    const pts = singleLine.points;
+    const pts = singleLine.capturedPoints;
     const latest = pts[pts.length - 1];
     let minPt = pts[0];
     let maxPrice = pts[0].price;
@@ -301,39 +257,57 @@ export default function PriceHistoryChart({
     };
   }, [allValues.length, availableStores.length, count, isGeneral, lines, timeline]);
 
-  // Geometría SVG (estética C · Etiqueta)
+  // Geometría SVG contenida dentro de viewBox="0 0 520 190" (estética C · Etiqueta)
   const chartLeft = 68;
-  const chartRight = 498;
-  const chartTop = 22;
-  const chartBottom = 136;
-  const baselineY = 150;
-  const startX = chartLeft + 20;
-  const spanX = chartRight - chartLeft - 40;
+  const chartRight = 494;
+  const chartTop = 24;
+  const midY = 81;
+  const chartBottom = 138;
+  const baselineY = 152;
+  const startX = 108;
+  const endX = 454;
+  const spanX = endX - startX;
   const priceSpan = Math.max(1, bounds.top - bounds.bottom);
 
+  const singleLineMode = !isGeneral;
+  const singleDateMarkerX = lines.length === 1 ? 414 : 378;
+
   const xAt = (idx: number) => {
-    if (count <= 1) return 424;
+    if (count <= 1) return singleDateMarkerX;
     return Math.round(startX + (idx / (count - 1)) * spanX);
   };
 
   const yAt = (price: number) => {
-    if (count <= 1 && lines.length === 1) return 79;
+    if (count <= 1 && lines.length === 1) return midY;
     const ratio = (bounds.top - price) / priceSpan;
     return Math.round(chartTop + ratio * (chartBottom - chartTop));
   };
 
-  const singleLineMode = !isGeneral;
+  // Posiciones verticales anti-colisión para etiquetas en modo General de 1 sola fecha
+  const multiSingleDateLabelYs = useMemo(() => {
+    if (count > 1 || lines.length <= 1) return new Map<string, number>();
+    const items = lines
+      .map((line) => {
+        const pt = line.capturedPoints[0];
+        if (!pt) return null;
+        return { id: line.store, y: yAt(pt.price) };
+      })
+      .filter((x): x is { id: StoreName; y: number } => x !== null);
+    return resolveStackedLabelYs(items, 24, chartTop - 2, chartBottom + 2);
+  }, [count, lines, bounds.top, priceSpan]);
+
+  const hasCarriedSegments = lines.some((l) => l.segments.some((s) => s.kind === "carried"));
   const focusSlot = timeline[focusIdx];
-  const colWidth = count > 1 ? Math.max(36, Math.round(spanX / (count - 1))) : 80;
+  const colWidth = count > 1 ? Math.max(44, Math.round(spanX / (count - 1))) : 80;
 
   return (
     <section
-      className="flex flex-1 flex-col border-2 border-ink bg-white"
+      className="flex min-w-0 flex-1 flex-col border-2 border-ink bg-white"
       aria-labelledby="price-history-heading"
     >
       {/* Cabecera */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b-8 border-ink px-3.5 py-3">
-        <div className="flex items-center gap-2">
+      <div className="flex items-center justify-between gap-2 border-b-8 border-ink px-3 py-2.5 sm:px-3.5 sm:py-3">
+        <div className="flex min-w-0 items-center gap-2">
           <svg
             width="16"
             height="16"
@@ -351,20 +325,20 @@ export default function PriceHistoryChart({
           </svg>
           <h2
             id="price-history-heading"
-            className="font-display text-lg font-black uppercase tracking-tight"
+            className="font-display text-[15px] font-black uppercase leading-tight tracking-tight sm:text-lg"
           >
             Historial de precios
           </h2>
         </div>
 
-        <span className="border-[1.5px] border-ink bg-paper px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+        <span className="shrink-0 whitespace-nowrap border-[1.5px] border-ink bg-paper px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
           {count} {count === 1 ? "captura" : "capturas"}
         </span>
       </div>
 
       {/* Mini-pestañas por supermercado (Opción C Híbrida) */}
       <div
-        className="flex flex-wrap items-stretch border-b-2 border-ink bg-paper"
+        className="flex items-stretch border-b-2 border-ink bg-paper"
         role="tablist"
         aria-label="Filtrar historial por supermercado"
       >
@@ -378,7 +352,7 @@ export default function PriceHistoryChart({
               setSelectedIdx(null);
             }}
             className={[
-              "inline-flex min-h-10 min-w-[82px] flex-1 cursor-pointer items-center justify-center gap-1.5 border-r-[1.5px] border-ink px-2.5 py-2 font-mono text-[11px] font-bold uppercase transition-colors",
+              "inline-flex min-h-10 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 border-r-[1.5px] border-ink px-1.5 py-2 font-mono text-[10px] font-bold uppercase transition-colors sm:gap-1.5 sm:px-2.5 sm:text-[11px]",
               effectiveTab === "General"
                 ? "bg-ink text-paper"
                 : "bg-transparent text-ink hover:bg-[#ebe6db]",
@@ -387,13 +361,13 @@ export default function PriceHistoryChart({
             <span
               aria-hidden="true"
               className={[
-                "inline-flex size-[17px] shrink-0 items-center justify-center border bg-gold font-mono text-[10px] font-bold leading-none text-ink",
+                "inline-flex size-4 shrink-0 items-center justify-center border bg-gold font-mono text-[9px] font-bold leading-none text-ink sm:size-[17px] sm:text-[10px]",
                 effectiveTab === "General" ? "border-paper" : "border-ink",
               ].join(" ")}
             >
               ★
             </span>
-            <span>General</span>
+            <span className="truncate">General</span>
           </button>
         )}
 
@@ -424,7 +398,7 @@ export default function PriceHistoryChart({
                   : undefined
               }
               className={[
-                "inline-flex min-h-10 min-w-[78px] flex-1 items-center justify-center gap-1.5 px-2.5 py-2 font-mono text-[11px] font-bold uppercase transition-colors",
+                "inline-flex min-h-10 min-w-0 flex-1 items-center justify-center gap-1 px-1.5 py-2 font-mono text-[10px] font-bold uppercase transition-colors sm:gap-1.5 sm:px-2.5 sm:text-[11px]",
                 isLast ? "" : "border-r-[1.5px] border-ink",
                 !hasStore
                   ? "cursor-not-allowed text-ink opacity-45"
@@ -436,14 +410,14 @@ export default function PriceHistoryChart({
               <span
                 aria-hidden="true"
                 className={[
-                  "inline-flex size-[17px] shrink-0 items-center justify-center border font-mono text-[10px] font-bold leading-none",
+                  "inline-flex size-4 shrink-0 items-center justify-center border font-mono text-[9px] font-bold leading-none sm:size-[17px] sm:text-[10px]",
                   STORE_META[store].badgeClass,
                   isSelected ? "border-paper" : "border-ink",
                 ].join(" ")}
               >
                 {STORE_SHORT[store]}
               </span>
-              <span>{store}</span>
+              <span className="truncate">{store}</span>
             </button>
           );
         })}
@@ -451,7 +425,7 @@ export default function PriceHistoryChart({
 
       {/* 3 Celdas KPI */}
       <div className="grid grid-cols-3 border-b-2 border-ink">
-        <div className="border-r border-ink p-3">
+        <div className="min-w-0 border-r border-ink p-2.5 sm:p-3">
           <span className="block font-mono text-[10px] font-bold uppercase text-muted">
             {kpis.c1.label}
           </span>
@@ -463,7 +437,7 @@ export default function PriceHistoryChart({
 
         <div
           className={[
-            "border-r border-ink p-3",
+            "min-w-0 border-r border-ink p-2.5 sm:p-3",
             count > 1 ? "bg-[#edf7f0]" : "bg-white",
           ].join(" ")}
         >
@@ -493,7 +467,7 @@ export default function PriceHistoryChart({
           </span>
         </div>
 
-        <div className="bg-[#fcfaf5] p-3">
+        <div className="min-w-0 bg-[#fcfaf5] p-2.5 sm:p-3">
           <span className="block font-mono text-[10px] font-bold uppercase text-muted">
             {kpis.c3.label}
           </span>
@@ -544,11 +518,11 @@ export default function PriceHistoryChart({
         </div>
       )}
 
-      {/* Gráfico SVG */}
-      <div className="flex flex-1 items-center bg-white px-3.5 pt-3.5 pb-2.5">
+      {/* Gráfico SVG (100% contenido en viewBox, cero desborde) */}
+      <div className="flex flex-1 items-center bg-white px-3 pt-3.5 pb-2.5 sm:px-3.5">
         <svg
-          viewBox="0 0 520 186"
-          className="block h-auto w-full overflow-visible"
+          viewBox="0 0 520 190"
+          className="block h-auto w-full"
           role="img"
           aria-label={
             isGeneral
@@ -556,7 +530,7 @@ export default function PriceHistoryChart({
               : `Historial de precios en ${effectiveTab}`
           }
         >
-          {/* Guías horizontales */}
+          {/* Guías horizontales uniformes y suaves */}
           <line
             x1={chartLeft}
             y1={chartTop}
@@ -568,12 +542,12 @@ export default function PriceHistoryChart({
           />
           <line
             x1={chartLeft}
-            y1={79}
+            y1={midY}
             x2={chartRight}
-            y2={79}
-            stroke={count <= 1 ? "#111111" : "#d8d3c8"}
-            strokeWidth={count <= 1 ? "1.3" : "1"}
-            strokeDasharray="4 3"
+            y2={midY}
+            stroke="#d8d3c8"
+            strokeWidth="1"
+            strokeDasharray="3 3"
           />
           <line
             x1={chartLeft}
@@ -598,7 +572,7 @@ export default function PriceHistoryChart({
           </text>
           <text
             x="60"
-            y="83"
+            y={midY + 4}
             textAnchor="end"
             fontFamily="IBM Plex Mono, monospace"
             fontSize="10"
@@ -629,25 +603,25 @@ export default function PriceHistoryChart({
             strokeWidth="2"
           />
 
-          {/* Guía vertical en fecha enfocada */}
-          {count > 0 && (
-            <line
-              x1={xAt(focusIdx)}
-              y1={chartTop - 6}
-              x2={xAt(focusIdx)}
-              y2={baselineY}
-              stroke="#111111"
-              strokeWidth="1"
-              strokeDasharray="2 2"
-              opacity="0.55"
-            />
-          )}
-
           {count <= 1 ? (
             <>
+              {/* Guía vertical limpia hasta el eje X */}
+              {count > 0 && (
+                <line
+                  x1={singleDateMarkerX}
+                  y1={lines.length === 1 ? midY + 7 : chartTop - 6}
+                  x2={singleDateMarkerX}
+                  y2={baselineY}
+                  stroke="#111111"
+                  strokeWidth="1"
+                  strokeDasharray="2 2"
+                  opacity="0.5"
+                />
+              )}
+
               <text
-                x="132"
-                y="170"
+                x="136"
+                y="172"
                 textAnchor="middle"
                 fontFamily="IBM Plex Mono, monospace"
                 fontSize="10"
@@ -656,8 +630,8 @@ export default function PriceHistoryChart({
                 Sin registros previos
               </text>
               <text
-                x="286"
-                y="170"
+                x="284"
+                y="172"
                 textAnchor="middle"
                 fontFamily="IBM Plex Mono, monospace"
                 fontSize="10"
@@ -666,8 +640,8 @@ export default function PriceHistoryChart({
                 Inicio seguimiento
               </text>
               <text
-                x="424"
-                y="170"
+                x={singleDateMarkerX}
+                y="172"
                 textAnchor="middle"
                 fontFamily="IBM Plex Mono, monospace"
                 fontSize="10"
@@ -678,40 +652,112 @@ export default function PriceHistoryChart({
               </text>
 
               {lines.map((line) => {
-                const pt = line.points[0];
+                const pt = line.capturedPoints[0];
                 if (!pt) return null;
-                const py = lines.length === 1 ? 79 : yAt(pt.price);
+                const py = lines.length === 1 ? midY : yAt(pt.price);
                 const strokeCol = singleLineMode ? "#111111" : line.color;
+                const labelText = `${STORE_SHORT[line.store]}: ${formatCLP(pt.price)}`;
+                const bw = badgeWidthFor(labelText);
+
+                if (lines.length === 1) {
+                  // 1 sola tienda: etiqueta editorial blanca con borde negro ENCIMA del nodo
+                  const bx = Math.max(
+                    chartLeft + 4,
+                    Math.min(chartRight - bw - 2, Math.round(singleDateMarkerX - bw / 2)),
+                  );
+                  const by = 43;
+                  return (
+                    <g key={line.store}>
+                      <line
+                        x1={chartLeft}
+                        y1={py}
+                        x2={singleDateMarkerX}
+                        y2={py}
+                        stroke={strokeCol}
+                        strokeWidth="2.2"
+                        strokeDasharray="6 4"
+                      />
+                      <rect x={bx + 2} y={by + 2} width={bw} height="22" fill="#111111" />
+                      <rect
+                        x={bx}
+                        y={by}
+                        width={bw}
+                        height="22"
+                        fill="#ffffff"
+                        stroke="#111111"
+                        strokeWidth="1.6"
+                      />
+                      <text
+                        x={bx + bw / 2}
+                        y={by + 14.5}
+                        textAnchor="middle"
+                        fontFamily="IBM Plex Mono, monospace"
+                        fontSize="10.5"
+                        fontWeight="700"
+                        fill="#111111"
+                      >
+                        {labelText}
+                      </text>
+                      <rect
+                        x={singleDateMarkerX - 7}
+                        y={py - 7}
+                        width="14"
+                        height="14"
+                        fill="#d19d38"
+                        stroke="#111111"
+                        strokeWidth="2.2"
+                      />
+                    </g>
+                  );
+                }
+
+                // Multi-tienda en una misma única fecha: etiquetas apiladas a la derecha dentro del viewBox
+                const labelCenterY = multiSingleDateLabelYs.get(line.store) ?? py;
+                const bh = 20;
+                const by = Math.round(labelCenterY - bh / 2);
+                const clampedBw = Math.min(bw, chartRight - (singleDateMarkerX + 16));
+                const bx = singleDateMarkerX + 14;
+
                 return (
                   <g key={line.store}>
                     <line
                       x1={chartLeft}
                       y1={py}
-                      x2={424}
+                      x2={singleDateMarkerX}
                       y2={py}
                       stroke={strokeCol}
-                      strokeWidth="2"
-                      strokeDasharray={line.dash ?? "5 4"}
-                      opacity="0.7"
+                      strokeWidth="2.2"
+                      strokeDasharray={line.dash ?? "6 4"}
+                      opacity="0.85"
                     />
                     <rect
-                      x={417}
-                      y={py - 7}
-                      width="14"
-                      height="14"
-                      fill={singleLineMode ? "#d19d38" : line.color}
+                      x={singleDateMarkerX - 6}
+                      y={py - 6}
+                      width="12"
+                      height="12"
+                      fill={line.color}
                       stroke="#111111"
                       strokeWidth="2"
                     />
+                    <rect
+                      x={bx}
+                      y={by}
+                      width={clampedBw}
+                      height={bh}
+                      fill="#ffffff"
+                      stroke={line.color}
+                      strokeWidth="1.5"
+                    />
                     <text
-                      x="438"
-                      y={py + 4}
+                      x={bx + clampedBw / 2}
+                      y={by + 13.5}
+                      textAnchor="middle"
                       fontFamily="IBM Plex Mono, monospace"
-                      fontSize="10"
+                      fontSize="9.5"
                       fontWeight="700"
                       fill="#111111"
                     >
-                      {STORE_SHORT[line.store]}: {formatCLP(pt.price)}
+                      {labelText}
                     </text>
                   </g>
                 );
@@ -719,33 +765,74 @@ export default function PriceHistoryChart({
             </>
           ) : (
             <>
-              {/* Área bajo curva solo en vista individual */}
-              {singleLineMode && lines[0] && lines[0].points.length > 1 && (
+              {/* Guía vertical en fecha enfocada */}
+              {count > 0 && (
+                <line
+                  x1={xAt(focusIdx)}
+                  y1={chartTop - 10}
+                  x2={xAt(focusIdx)}
+                  y2={baselineY}
+                  stroke="#111111"
+                  strokeWidth="1"
+                  strokeDasharray="2 2"
+                  opacity="0.55"
+                />
+              )}
+
+              {/* Área bajo curva solo en vista individual con 2+ capturas reales */}
+              {singleLineMode && lines[0] && lines[0].capturedPoints.length > 1 && (
                 <polygon
-                  points={`${lines[0].points
+                  points={`${lines[0].capturedPoints
                     .map((p) => `${xAt(p.idx)},${yAt(p.price)}`)
-                    .join(" ")} ${xAt(lines[0].points[lines[0].points.length - 1].idx)},${baselineY} ${xAt(lines[0].points[0].idx)},${baselineY}`}
+                    .join(" ")} ${xAt(lines[0].capturedPoints[lines[0].capturedPoints.length - 1].idx)},${baselineY} ${xAt(lines[0].capturedPoints[0].idx)},${baselineY}`}
                   fill="#d19d38"
                   fillOpacity="0.16"
                 />
               )}
 
-              {/* Polilíneas */}
+              {/* Guías horizontales tenues para tiendas con única captura en fecha reciente */}
               {lines.map((line) => {
-                if (line.points.length < 2) return null;
-                const pts = line.points.map((p) => `${xAt(p.idx)},${yAt(p.price)}`).join(" ");
+                if (!line.referenceGuide) return null;
+                const ry = yAt(line.referenceGuide.price);
                 return (
-                  <polyline
-                    key={line.store}
-                    fill="none"
+                  <line
+                    key={`ref-${line.store}`}
+                    x1={chartLeft}
+                    y1={ry}
+                    x2={xAt(line.referenceGuide.toIdx)}
+                    y2={ry}
                     stroke={singleLineMode ? "#111111" : line.color}
-                    strokeWidth={singleLineMode ? "3" : "2.6"}
-                    strokeLinejoin="miter"
-                    strokeDasharray={!singleLineMode ? line.dash : undefined}
-                    points={pts}
+                    strokeWidth="1.8"
+                    strokeDasharray="3 4"
+                    opacity="0.45"
                   />
                 );
               })}
+
+              {/* Segmentos de historia real y carry-forward de precio vigente */}
+              {lines.map((line) =>
+                line.segments.map((seg, sIdx) => (
+                  <line
+                    key={`seg-${line.store}-${sIdx}`}
+                    x1={xAt(seg.fromIdx)}
+                    y1={yAt(seg.fromPrice)}
+                    x2={xAt(seg.toIdx)}
+                    y2={yAt(seg.toPrice)}
+                    stroke={singleLineMode ? "#111111" : line.color}
+                    strokeWidth={
+                      seg.kind === "carried" ? "2.4" : singleLineMode ? "3" : "2.6"
+                    }
+                    strokeDasharray={
+                      seg.kind === "carried"
+                        ? (line.dash ?? "6 4")
+                        : !singleLineMode
+                          ? line.dash
+                          : undefined
+                    }
+                    opacity={seg.kind === "carried" ? "0.85" : "1"}
+                  />
+                )),
+              )}
 
               {/* Fechas eje X */}
               {timeline.map((slot, idx) => {
@@ -754,7 +841,7 @@ export default function PriceHistoryChart({
                   <text
                     key={slot.key}
                     x={xAt(idx)}
-                    y="170"
+                    y="172"
                     textAnchor="middle"
                     fontFamily="IBM Plex Mono, monospace"
                     fontSize="10"
@@ -766,16 +853,16 @@ export default function PriceHistoryChart({
                 );
               })}
 
-              {/* Nodos */}
+              {/* Nodos de captura real */}
               {lines.map((line) => {
-                const minPrice = Math.min(...line.points.map((p) => p.price));
-                return line.points.map((pt) => {
+                const minPrice = Math.min(...line.capturedPoints.map((p) => p.price));
+                return line.capturedPoints.map((pt) => {
                   const cx = xAt(pt.idx);
                   const cy = yAt(pt.price);
                   const isFocus = pt.idx === focusIdx;
                   const isMin = pt.price === minPrice;
                   const isLatest = pt.idx === count - 1;
-                  const size = isFocus ? 12 : isMin && singleLineMode ? 11 : 9;
+                  const size = isFocus ? 12 : isMin && singleLineMode ? 11 : 10;
                   const fill = singleLineMode
                     ? isLatest
                       ? "#d19d38"
@@ -794,20 +881,42 @@ export default function PriceHistoryChart({
                       width={size}
                       height={size}
                       fill={fill}
-                      stroke={singleLineMode ? "#111111" : line.color}
+                      stroke={singleLineMode || isFocus ? "#111111" : line.color}
                       strokeWidth="2"
                     />
                   );
                 });
               })}
 
+              {/* Nodos vigentes (carry-forward en la fecha final) */}
+              {lines.map((line) => {
+                const ep = line.carriedEndPoint;
+                if (!ep) return null;
+                const cx = xAt(ep.idx);
+                const cy = yAt(ep.price);
+                const isFocus = ep.idx === focusIdx;
+                const size = isFocus ? 9 : 8;
+                return (
+                  <rect
+                    key={`carried-${line.store}`}
+                    x={cx - size / 2}
+                    y={cy - size / 2}
+                    width={size}
+                    height={size}
+                    fill={line.tintFill}
+                    stroke={line.color}
+                    strokeWidth="2"
+                  />
+                );
+              })}
+
               {/* Zonas interactivas por fecha (mouse, touch y teclado) */}
               {timeline.map((slot, idx) => (
                 <rect
                   key={`hit-${slot.key}`}
-                  x={xAt(idx) - colWidth / 2}
+                  x={Math.max(chartLeft, xAt(idx) - colWidth / 2)}
                   y={chartTop - 10}
-                  width={colWidth}
+                  width={Math.min(colWidth, chartRight - Math.max(chartLeft, xAt(idx) - colWidth / 2))}
                   height={baselineY - chartTop + 30}
                   fill="transparent"
                   className="cursor-pointer focus:outline-none"
@@ -830,7 +939,7 @@ export default function PriceHistoryChart({
         </svg>
       </div>
 
-      {/* Barra inspectora inferior (legible en desktop y móvil 375px sin recortes) */}
+      {/* Barra inspectora inferior (legible en desktop y móvil 360px sin recortes) */}
       {focusSlot && (
         <div className="mx-3.5 mb-3.5 flex flex-wrap items-center justify-between gap-2 border-[1.5px] border-ink bg-[#fcfaf5] px-3 py-2 font-mono text-[11px] shadow-[3px_3px_0_#111111]">
           <span className="bg-ink px-1.5 py-0.5 text-[10px] font-bold uppercase text-gold">
@@ -838,7 +947,7 @@ export default function PriceHistoryChart({
           </span>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             {visibleStores.map((store) => {
-              const price = focusSlot.prices[store];
+              const eff = focusSlot.effective[store];
               return (
                 <span key={store} className="inline-flex items-center gap-1.5 font-bold tabular-nums text-ink">
                   <span
@@ -848,7 +957,19 @@ export default function PriceHistoryChart({
                       backgroundColor: singleLineMode ? "#d19d38" : STORE_META[store].color,
                     }}
                   />
-                  {store}: {price !== undefined ? formatCLP(price) : "Sin dato"}
+                  {store}:{" "}
+                  {eff ? (
+                    <>
+                      {formatCLP(eff.price)}
+                      {eff.isCarried && (
+                        <span className="font-normal text-[10px] text-muted">
+                          ({eff.originLabel})
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="font-normal text-muted">Sin registro</span>
+                  )}
                 </span>
               );
             })}
@@ -861,9 +982,11 @@ export default function PriceHistoryChart({
         <span>
           {count <= 1
             ? "Se añadirá un punto nuevo con cada barrido automático"
-            : isGeneral
-              ? `Comparando evolución en ${joinStoreNames(availableStores)}`
-              : `Evolución exclusiva de ${effectiveTab} (${count} capturas)`}
+            : isGeneral && hasCarriedSegments
+              ? "Línea punteada = precio vigente desde última captura"
+              : isGeneral
+                ? `Comparando evolución en ${joinStoreNames(availableStores)}`
+                : `Evolución exclusiva de ${effectiveTab} (${count} capturas)`}
         </span>
       </div>
     </section>

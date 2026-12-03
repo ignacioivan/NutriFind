@@ -12,7 +12,7 @@ const { products, compact = false } = Astro.props;
 <ul class="grid grid-cols-2 border-t border-ink lg:grid-cols-4" data-product-grid>
   {
     products.map((product, idx) => (
-      <li class="border-b border-r border-ink [&:nth-child(2n)]:border-r-0 lg:[&:nth-child(2n)]:border-r lg:[&:nth-child(4n)]:border-r-0">
+      <li class="min-w-0 border-b border-r border-ink [&:nth-child(2n)]:border-r-0 lg:[&:nth-child(2n)]:border-r lg:[&:nth-child(4n)]:border-r-0">
         <ProductCard
           product={product}
           compact={compact}
