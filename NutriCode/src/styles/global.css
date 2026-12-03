@@ -88,6 +88,47 @@
     visibility 0s linear 200ms;
 }
 
+@keyframes nf-mobile-enter {
+  from {
+    opacity: 0.72;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* En móvil: quitar el cross-fade lento y morph pesado de View Transitions (desktop sigue intacto) */
+@media (max-width: 767px) {
+  [data-astro-transition-scope] {
+    view-transition-name: none !important;
+  }
+
+  ::view-transition-old(root) {
+    animation-duration: 0.001s !important;
+    opacity: 0 !important;
+  }
+
+  ::view-transition-new(root) {
+    animation: nf-mobile-enter 130ms cubic-bezier(0.22, 1, 0.36, 1) both !important;
+  }
+
+  [data-astro-transition-fallback="old"],
+  [data-astro-transition-fallback="old"] [data-astro-transition-scope] {
+    animation: none !important;
+  }
+
+  [data-astro-transition-fallback="new"],
+  [data-astro-transition-fallback="new"] [data-astro-transition-scope] {
+    animation: nf-mobile-enter 130ms cubic-bezier(0.22, 1, 0.36, 1) both !important;
+  }
+
+  [data-lazy-card="ready"] .nf-card-content {
+    transition-duration: 140ms;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nf-skeleton {
     animation: none;
@@ -95,5 +136,11 @@
   [data-lazy-card="ready"] .nf-card-content,
   [data-lazy-card="ready"] .nf-card-skeleton {
     transition: none;
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root),
+  [data-astro-transition-fallback="old"],
+  [data-astro-transition-fallback="new"] {
+    animation: none !important;
   }
 }

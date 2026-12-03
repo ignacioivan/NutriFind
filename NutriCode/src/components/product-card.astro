@@ -47,7 +47,7 @@ const colIndex = index % 4;
   {/* Contenido real de la tarjeta */}
   <div class="nf-card-content relative flex h-full flex-col">
     <SaveProductButton productId={product.id} productName={product.name} variant="corner" />
-    <a href={`/producto/${product.id}`} class="group flex h-full flex-col p-3 sm:p-4 focus-visible:outline-offset-[-3px]">
+    <a href={`/producto/${product.id}`} class="group flex h-full flex-col p-3 transition-colors duration-75 active:bg-[#ebe6db] sm:p-4 focus-visible:outline-offset-[-3px]">
       <div class="relative grid aspect-square place-items-center overflow-hidden border border-ink bg-white" data-img-container>
         {
           image ? (
