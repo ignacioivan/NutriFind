@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import shutil
+import sys
 import time
 import unicodedata
 from datetime import datetime, timezone
@@ -10,7 +12,6 @@ from playwright.sync_api import sync_playwright
 from supabase import create_client, Client
 
 load_dotenv()
-supabase: Client = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
 
 TABLA = "productos_integrales"
 ON_CONFLICT = "url_origen"
@@ -20,9 +21,39 @@ PAUSA = 3                 # segundos entre peticiones
 CALCULAR_EAN = True       # hipótesis: id = EAN-13 sin dígito verificador
 TRAER_DETALLE = False     # el detalle dispara el anti-bot
 LIMITE_PRUEBA = None      # None = procesar todos los del listado
+SOLO_SIN_GLUTEN = True
+MARCAS_SIN_GLUTEN = {"no+gluten", "noglut", "schar"}
+
+URLS_LIDER = [
+    "https://www.lider.cl/search?q=sin+gluten",
+    "https://www.lider.cl/search?q=libre+de+gluten",
+    "https://www.lider.cl/search?q=pasta+sin+gluten",
+    "https://www.lider.cl/search?q=pan+sin+gluten",
+    "https://www.lider.cl/search?q=galletas+sin+gluten",
+    "https://www.lider.cl/search?q=harina+sin+gluten",
+]
 
 URL_BASE = "https://www.lider.cl"
 _pagina = None
+
+
+def get_supabase() -> Client:
+    url = os.getenv("SUPABASE_URL")
+    key = os.getenv("SUPABASE_KEY")
+    if not url or not key:
+        raise RuntimeError(
+            "Faltan SUPABASE_URL o SUPABASE_KEY en NutriCode/scrapers/.env"
+        )
+    return create_client(url, key)
+
+
+def es_sin_gluten(nombre, marca=""):
+    t = sin_acentos(nombre)
+    if re.search(r"\b(sin|libre de)\s+gluten\b|gluten[\s-]*free|\bno\s*\+?\s*gluten\b", t):
+        return True
+    if sin_acentos(marca) in MARCAS_SIN_GLUTEN:
+        return True
+    return None
 
 
 # ---------- UTILIDADES ----------
@@ -133,9 +164,14 @@ def parsear_item(it, ahora):
     estado = (it.get("availabilityStatusV2") or {}).get("value")
     imagen = it.get("image") or (it.get("imageInfo") or {}).get("thumbnailUrl")
 
+    marca = str(it.get("brand") or "Sin marca").strip()
+    sg = es_sin_gluten(nombre, marca)
+    if SOLO_SIN_GLUTEN and not sg:
+        return None
+
     return {
         "nombre": nombre,
-        "marca": str(it.get("brand") or "Sin marca").strip(),
+        "marca": marca,
         "categoria": categoria,
         "precio": precio,
         "precio_normal": normal,
@@ -145,7 +181,7 @@ def parsear_item(it, ahora):
         "disponible": estado == "IN_STOCK" if estado else None,
         "imagenes": [imagen] if imagen else [],
         "formato": detectar_formato(nombre),
-        "sin_gluten": True if "sin gluten" in sin_acentos(nombre) else None,
+        "sin_gluten": True if sg else None,
         "sku": str(it.get("usItemId") or it.get("id") or "") or None,
         "ean": ean_desde_id(it.get("usItemId") or it.get("id")) if CALCULAR_EAN else None,
         "info_nutricional": None,
@@ -232,7 +268,7 @@ def enriquecer(productos):
 
 
 # ---------- SUBIDA ----------
-def subir(productos):
+def subir(productos, dry_run=False):
     if not productos:
         print("No hay productos para subir.")
         return
@@ -240,6 +276,13 @@ def subir(productos):
     datos = list({p["url_origen"]: p for p in productos}.values())
     print(f"Después de quitar duplicados: {len(datos)}")
 
+    if dry_run:
+        print(f"[DRY-RUN] Listos para subir: {len(datos)} productos (no se escribió en Supabase).")
+        for p in datos[:10]:
+            print(f"  - {p['nombre']} | {p['marca']} | ${p['precio']} | ean={p.get('ean')}")
+        return
+
+    supabase = get_supabase()
     try:
         resp = supabase.table(TABLA).upsert(datos, on_conflict=ON_CONFLICT).execute()
         print(f"Subidos correctamente: {len(resp.data)} de {len(datos)}")
@@ -261,16 +304,29 @@ def subir(productos):
 
 
 if __name__ == "__main__":
-    urls_lider = ["https://www.lider.cl/search?q=sin+gluten"]
+    dry_run = "--dry-run" in sys.argv
+    headless = "--headless" in sys.argv or os.getenv("SCRAPER_HEADLESS") == "1"
 
     with sync_playwright() as pw:
-        navegador = pw.chromium.launch(headless=False)
+        exe = shutil.which("chromium") or shutil.which("google-chrome-stable")
+        try:
+            navegador = pw.chromium.launch(headless=headless)
+        except Exception:
+            if not exe:
+                raise
+            navegador = pw.chromium.launch(headless=headless, executable_path=exe)
         _pagina = navegador.new_page()
 
-        productos = []
-        for enlace in urls_lider:
-            productos += extraer_lider(enlace)
+        por_url = {}
+        for enlace in URLS_LIDER:
+            lote = extraer_lider(enlace)
+            if not lote:
+                print("Sin resultados o bloqueo detectado; corto consultas adicionales de Lider.")
+                break
+            for p in lote:
+                por_url.setdefault(p["url_origen"], p)
 
+        productos = list(por_url.values())
         if LIMITE_PRUEBA:
             productos = productos[:LIMITE_PRUEBA]
         if TRAER_DETALLE:
@@ -278,7 +334,5 @@ if __name__ == "__main__":
 
         navegador.close()
 
-    for p in productos:
-        print({k: p.get(k) for k in ("nombre", "precio", "precio_normal", "sku", "ean", "categoria", "formato", "sin_gluten")})
-
-    subir(productos)
+    print(f"\nTotal productos únicos válidos de Lider: {len(productos)}")
+    subir(productos, dry_run=dry_run)

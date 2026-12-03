@@ -25,6 +25,7 @@ pnpm-debug.log*
 
 # Secretos y datos del scraper
 venv/
+.venv/
 scrapers/.env
 datos_lider.json
 

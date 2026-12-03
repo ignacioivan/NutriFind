@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import sys
 import time
 import unicodedata
 from datetime import datetime, timezone
@@ -11,10 +12,32 @@ from dotenv import load_dotenv
 from supabase import create_client, Client
 
 load_dotenv()
-supabase: Client = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_KEY"))
 
 TABLA = "productos_integrales"
 ON_CONFLICT = "url_origen"
+SOLO_SIN_GLUTEN = True
+MARCAS_SIN_GLUTEN = {"no+gluten", "noglut", "schar"}
+
+BUSQUEDAS_JUMBO = [
+    ("https://www.jumbo.cl/busqueda?ft=sin+gluten", True),
+    ("https://www.jumbo.cl/busqueda?ft=libre+de+gluten", True),
+    ("https://www.jumbo.cl/busqueda?ft=pasta+sin+gluten", False),
+    ("https://www.jumbo.cl/busqueda?ft=pan+sin+gluten", False),
+    ("https://www.jumbo.cl/busqueda?ft=galletas+sin+gluten", False),
+    ("https://www.jumbo.cl/busqueda?ft=harina+sin+gluten", False),
+    ("https://www.jumbo.cl/busqueda?ft=cereal+sin+gluten", False),
+    ("https://www.jumbo.cl/busqueda?ft=schar", False),
+]
+
+
+def get_supabase() -> Client:
+    url = os.getenv("SUPABASE_URL")
+    key = os.getenv("SUPABASE_KEY")
+    if not url or not key:
+        raise RuntimeError(
+            "Faltan SUPABASE_URL o SUPABASE_KEY en NutriCode/scrapers/.env"
+        )
+    return create_client(url, key)
 
 
 def sin_acentos(texto):
@@ -29,8 +52,13 @@ def detectar_formato(nombre):
     return f"{m.group(1)} {m.group(2).lower()}" if m else None
 
 
-def es_sin_gluten(texto):
-    return True if "sin gluten" in sin_acentos(texto) else None
+def es_sin_gluten(texto, marca=""):
+    t = sin_acentos(texto)
+    if re.search(r"\b(sin|libre de)\s+gluten\b|gluten[\s-]*free|\bno\s*\+?\s*gluten\b", t):
+        return True
+    if sin_acentos(marca) in MARCAS_SIN_GLUTEN:
+        return True
+    return None
 
 
 def limpiar_ean(valor):
@@ -89,10 +117,13 @@ def extraer_jumbo(scraper, url):
             nombre = str(item.get("name", "")).strip()
             imagen = item.get("image")
 
+            marca_limpia = (marca or "Sin marca").strip()
+            sg = es_sin_gluten(nombre, marca_limpia)
+
             urls_vistas.add(link)
             productos.append({
                 "nombre": nombre,
-                "marca": (marca or "Sin marca").strip(),
+                "marca": marca_limpia,
                 "precio": precio,
                 "precio_normal": precio_normal,
                 "moneda": oferta.get("priceCurrency", "CLP"),
@@ -100,7 +131,7 @@ def extraer_jumbo(scraper, url):
                 "disponible": str(oferta.get("availability", "")).endswith("InStock"),
                 "imagenes": [imagen] if imagen else [],
                 "formato": detectar_formato(nombre),
-                "sin_gluten": es_sin_gluten(nombre),
+                "sin_gluten": sg,
                 "scraped_at": ahora,
             })
 
@@ -210,7 +241,7 @@ def enriquecer(scraper, productos):
 
 
 # ---------- SUBIDA ----------
-def subir(productos):
+def subir(productos, dry_run=False):
     if not productos:
         print("No hay productos para subir.")
         return
@@ -218,6 +249,22 @@ def subir(productos):
     datos = list({p["url_origen"]: p for p in productos}.values())
     print(f"Después de quitar duplicados: {len(datos)}")
 
+    if SOLO_SIN_GLUTEN:
+        antes = len(datos)
+        datos = [p for p in datos if p.get("sin_gluten") is True]
+        print(f"Filtro SOLO_SIN_GLUTEN: {len(datos)} válidos (descartados {antes - len(datos)})")
+
+    if not datos:
+        print("No quedaron productos sin gluten para subir.")
+        return
+
+    if dry_run:
+        print(f"[DRY-RUN] Listos para subir: {len(datos)} productos (no se escribió en Supabase).")
+        for p in datos[:10]:
+            print(f"  - {p['nombre']} | {p['marca']} | ${p['precio']} | ean={p.get('ean')}")
+        return
+
+    supabase = get_supabase()
     try:
         resp = supabase.table(TABLA).upsert(datos, on_conflict=ON_CONFLICT).execute()
         print(f"Subidos correctamente: {len(resp.data)} de {len(datos)}")
@@ -239,7 +286,24 @@ def subir(productos):
 
 
 if __name__ == "__main__":
+    dry_run = "--dry-run" in sys.argv
     scraper = crear_scraper()
-    productos = extraer_jumbo(scraper, "https://www.jumbo.cl/busqueda?ft=sin+gluten")
+    por_url = {}
+    for url, enriquecer_todos in BUSQUEDAS_JUMBO:
+        print(f"\nBuscando en Jumbo: {url}")
+        lote = extraer_jumbo(scraper, url)
+        agregados = 0
+        for p in lote:
+            if p["url_origen"] in por_url:
+                continue
+            if not enriquecer_todos and p.get("sin_gluten") is not True:
+                continue
+            por_url[p["url_origen"]] = p
+            agregados += 1
+        print(f"  Nuevos candidatos únicos agregados: {agregados}")
+        time.sleep(1)
+
+    productos = list(por_url.values())
+    print(f"\nTotal candidatos únicos a enriquecer: {len(productos)}")
     productos = enriquecer(scraper, productos)
-    subir(productos)
+    subir(productos, dry_run=dry_run)
